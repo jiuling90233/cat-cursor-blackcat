@@ -32,7 +32,7 @@ static class SelfTest
         var f = Fresh(); Check("settles to idle", f.anim.act == Act.idle, f.anim.act);
         var paw = Rig.ProjectGround(M.cos(f.anim.heading) * 52, M.sin(f.anim.heading) * 52);
         Check("paws rest away from the pointer", M.hypot(f.pos.x + paw.x * 0.72 - 500, f.pos.y + (paw.y - 1) * .72 - 500) < 2);
-        var rest = Rig.Build(f.anim.pose, Style.Builtins[0], f.anim.heading, f.anim.eyes, -1, f.anim.time);
+        var rest = Rig.Build(f.anim.pose, Style.Builtins[0], f.anim.heading, f.anim.eyes, f.anim.time);
         double restGap = M.hypot(Rig.OriginX + (500 - f.pos.x) / .72f - rest.paw.x, Rig.OriginY + (500 - f.pos.y) / .72f - rest.paw.y);
         Check("resting paw keeps a useful gap", restGap > 15 && restGap < 45, restGap);
         foreach (var (n, x, y) in new[] { ("right", 900.0, 500.0), ("left", 100, 500), ("up", 500, 900), ("down", 500, 100) }) { f = Fresh(); var r = Go(0.6, f, (t, i) => At(x, y)); Check("runs " + n, r.Contains(Act.run)); Check("catches up " + n, M.hypot(f.pos.x - x, f.pos.y - y) < 45, f.gap); }
@@ -126,7 +126,8 @@ static class SelfTest
         CheckFrameReuse();
         if (render) { CheckMenuRendering(); CheckEdgeRendering(); }
         CheckPetting();
-        Check("volume talks", Does(0.1, Act.meow, (i, b) => b.m.volume = i == 1 ? 0.5f : (float?)null)); Check("busy waits", Does(0.2, Act.loading, (i, b) => b.m.busy = true));
+        Check("volume talks", Does(0.1, Act.meow, (i, b) => b.m.volume = i == 1 ? 0.5f : (float?)null));
+        CheckHeadEffects();
         f = Fresh(); var s = Go(1.6, f, (t, i) => At(500 + 35 * Math.Sin(t * 2 * Math.PI * 3), 500)); Check("gentle shake purrs", s.Contains(Act.purr) && !s.Contains(Act.fall));
         f = Fresh(); s = Go(1.6, f, (t, i) => At(500 + 150 * Math.Sin(t * 2 * Math.PI * 4), 500)); Check("hard shake falls", s.Contains(Act.fall) && !s.Contains(Act.purr));
         foreach (var (n, wide, fast, a) in new[] { ("spinning", 150.0, 4.0, Act.fall), ("purring", 35.0, 3.0, Act.purr) })
@@ -205,9 +206,6 @@ static class SelfTest
                 standing && f.anim.act == Act.sit && Aligned() &&
                 M.hypot(f.pos.x - anchor.x, f.pos.y - anchor.y) < .1);
 
-            var busy = stop; busy.busy = true;
-            Go(1, f, (t, j) => busy);
-            bool waiting = f.anim.act == Act.loading && Aligned();
             var wheel = stop; wheel.scroll = -6;
             f.step(1.0 / 60, wheel);
             Go(2, f, (t, j) => stop);
@@ -216,7 +214,7 @@ static class SelfTest
                 M.hypot(f.pos.x - anchor.x, f.pos.y - anchor.y) < .1 && f.anim.pose.tailSide < 0);
             f.RememberSpot(); f.Reappear(stop.p);
             Go(1, f, (t, j) => stop);
-            Check($"waiting and fade preserve pursuit heading {i}", waiting && f.anim.act == Act.idle && Aligned());
+            Check($"fade preserves pursuit heading {i}", f.anim.act == Act.idle && Aligned());
 
             double turn = 0;
             f.Enter(stop.p, 0, 1000);
@@ -586,6 +584,26 @@ static class SelfTest
         Check("unreachable targets leave the authored tap unchanged", M.hypot(far.paw.x - normal.paw.x, far.paw.y - normal.paw.y) < .001);
     }
 
+    static void CheckHeadEffects()
+    {
+        var a = new Animator();
+        bool clear = true;
+        foreach (Act act in new[] { Act.idle, Act.sit, Act.fall })
+        {
+            a.play(act);
+            for (int i = 0; i < 156; i++)
+            {
+                a.step(1f / 60);
+                clear &= !Effects.Active(a);
+            }
+        }
+        Check("resting and falling use no floating effects", clear);
+        a.play(Act.leftPaw); a.seek(.18f);
+        bool tap = Effects.Active(a);
+        a.play(Act.sleep); a.seek(2);
+        Check("tap marks and sleep cues still appear", tap && Effects.Active(a));
+    }
+
     static void CheckPetting()
     {
         MouseSample Stroke(double t, int i) => At(500 + 35 * Math.Sin(t * 6 * Math.PI), 500);
@@ -734,7 +752,7 @@ static class SelfTest
         var flick = f.anim.pose;
         var ears = Rig.Build(f.anim, style).prims.Where(q => q.info.x == (int)Part.ear && q.info.z == 1).ToArray();
         flick.earFlick = 0;
-        var still = Rig.Build(flick, style, front, f.anim.eyes, -1, f.anim.time)
+        var still = Rig.Build(flick, style, front, f.anim.eyes, f.anim.time)
             .prims.Where(q => q.info.x == (int)Part.ear && q.info.z == 1).ToArray();
         Check("an ear flick leaves the other ear still", Planted() &&
             ears.Zip(still, (x, y) => M.hypot(x.b.x - y.b.x, x.b.y - y.b.y)).Count(d => d > .1) == 1);
@@ -1337,12 +1355,14 @@ static class SelfTest
         Check("click after a right-to-left pivot returns to the pointer", q.anim.pawContact is V2 target &&
             M.hypot(tap.paw.x - target.x, tap.paw.y - target.y) < .01 && Math.Abs(q.anim.bodyHeading - q.anim.heading) < .01);
         q = Fresh(); Go(2, q, (t, i) => Wheel(i == 0 ? -6 : 0));
-        var busy = Wheel(0); busy.busy = true;
-        q.step(1.0 / 60, busy);
-        bool waiting = q.anim.act == Act.loading;
-        Go(1, q, (t, i) => Wheel(0));
-        Check("loading on a page resumes the seated view", waiting && q.anim.act == Act.sit &&
-            Math.Abs(q.anim.bodyHeading - Animator.PageHeading) < .001);
+        bool quiet = true;
+        for (int i = 0; i < 60; i++)
+        {
+            q.step(1.0 / 60, Wheel(0));
+            quiet &= q.anim.act == Act.sit && !Effects.Active(q.anim) &&
+                Math.Abs(q.anim.bodyHeading - Animator.PageHeading) < .001;
+        }
+        Check("the page seat stays quiet until the next input", quiet);
         q.step(1.0 / 60, hit); Go(.18, q, (t, i) => Wheel(0));
         tap = Rig.Build(q.anim, Style.Builtins[0]);
         Check("a click from the page seat reaches the pointer", q.anim.act == Act.leftPaw &&

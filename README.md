@@ -1,6 +1,6 @@
 # Cat Cursor 黑猫版 · Windows
 
-**原作者为 [brocketdesign](https://github.com/brocketdesign)，原项目为 [Cat Cursor](https://github.com/brocketdesign/cat-cursor)。** 这个私有仓库由 [jiuling90233](https://github.com/jiuling90233) 维护，基于上游 [`3204369`](https://github.com/brocketdesign/cat-cursor/tree/320436985a25f86e9e4518ab54f4dce4d7f83117) 的 Windows 源码继续修改。
+**原作者为 [brocketdesign](https://github.com/brocketdesign)，原项目为 [Cat Cursor](https://github.com/brocketdesign/cat-cursor)。** 本仓库由 [jiuling90233](https://github.com/jiuling90233) 维护，基于上游 [`3204369`](https://github.com/brocketdesign/cat-cursor/tree/320436985a25f86e9e4518ab54f4dce4d7f83117) 的 Windows 源码继续修改。
 
 上游实现了桌面光标、程序化骨骼、着色器和动画系统。这里保留原作者署名，仅记录个人 Windows 改动，未附加新的项目许可证。
 
@@ -13,6 +13,7 @@
 - **屏幕边缘**　猫在上沿和两侧给身体留出空间，允许耳朵或尾巴越界。鼠标靠近上沿时，可以抬爪够到高处。相邻显示器的接缝允许通行。
 - **滚轮和抚摸**　猫坐着朝屏幕左后方抬起右爪，上滚向下拨，下滚往上推，收爪后继续坐着。抚摸时交替眯眼、抬下巴和轻蹭。
 - **打字和桌面**　打字隐藏后通常淡入，偶尔从侧面跳回来。修复桌面框选时误隐藏，减少菜单缩放时的重复分配。
+- **头部特效**　系统忙碌时猫继续原来的动作，额头不再显示加载圆圈。大力晃鼠标仍然会摔倒，头顶不再绕着星星。
 
 [改动记录和复查方法](docs/CHANGES.md) · [动作录音与署名](Sounds/ATTRIBUTION.md)
 

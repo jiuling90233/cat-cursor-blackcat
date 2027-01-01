@@ -3,7 +3,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Linq;
 
-/// Hand-drawn extras around the character: speech bubble, Zzz, hearts, stars, tap marks. Canvas units, y up.
+/// Hand-drawn extras around the character: speech bubble, Zzz, hearts, tap marks. Canvas units, y up.
 static class Effects
 {
     static readonly Color White = Style.Rgb("FAFAF7");
@@ -26,7 +26,7 @@ static class Effects
     static float HeartTime(float t, int i) => (t - .22f - i * .32f) / .86f;
     public static bool Active(Animator a) => a.toyShow > .02f || a.act == Act.meow ||
         (a.tapping && Impact(a.t) > 0 && Impact(a.t) < 1) ||
-        (a.act == Act.sleep && a.t > 1.2f) || (a.act == Act.fall && a.t > .8f) ||
+        (a.act == Act.sleep && a.t > 1.2f) ||
         (a.seatedPet && HeartTime(a.t, 0) > 0 && HeartTime(a.t, 1) < 1);
 
     /// Sets up `g` so that canvas units, y up, land on the picture.
@@ -42,7 +42,7 @@ static class Effects
 
     public static void Draw(Graphics g, Animator a, RigFrame f, Style s, bool bones = false)
     {
-        float t = a.t, hx = f.head.x, hy = f.head.y, top = f.earTop.y; var accent = Style.Rgb(s.accent);
+        float t = a.t, hx = f.head.x, top = f.earTop.y; var accent = Style.Rgb(s.accent);
         if (a.toyShow > 0.02f) Toys.Draw(g, a);
         switch (a.act)
         {
@@ -97,12 +97,6 @@ static class Effects
                 }
                 break;
             }
-            case Act.fall when t > 0.8f:
-            {
-                double fade = Math.Min(1, (t - 0.8) * 5) * Math.Min(1, Math.Max(0, (2.6 - t) * 4));
-                for (int i = 0; i < 5; i++) { double q = i / 5.0 * 2 * Math.PI + t * 4; Star(g, hx + Cos(q) * 23, hy + 27 + Sin(q) * 7, 4.2f - Sin(q), Fade(accent, fade), Fade(White, fade)); }
-                break;
-            }
         }
         if (!bones) return;
         var cols = new[] { "E8536B", "4FB3E0", "E8536B", "4FB3E0", "9A6BE8", "E5B437", "62D08C", "62D08C" };
@@ -140,13 +134,5 @@ static class Effects
     {
         PointF Q(float a, float b) => new PointF(x + a * r, y + b * r);
         using (var p = new GraphicsPath()) { p.AddBezier(Q(0, -0.9f), Q(-1.5f, 0.1f), Q(-0.8f, 1.25f), Q(0, 0.5f)); p.AddBezier(Q(0, 0.5f), Q(0.8f, 1.25f), Q(1.5f, 0.1f), Q(0, -0.9f)); p.CloseFigure(); Shape(g, p, c, halo); }
-    }
-    static void Star(Graphics g, float x, float y, float r, Color c, Color halo)
-    {
-        using (var p = new GraphicsPath())
-        {
-            p.AddPolygon(Enumerable.Range(0, 10).Select(i => { double q = i / 10.0 * 2 * Math.PI + Math.PI / 2; float k = i % 2 == 0 ? r : r * 0.48f; return new PointF(x + Cos(q) * k, y + Sin(q) * k); }).ToArray());
-            Shape(g, p, c, halo);
-        }
     }
 }

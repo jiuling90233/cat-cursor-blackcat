@@ -2,7 +2,7 @@ using System;
 using System.Runtime.InteropServices;
 using static M;
 
-enum Act { idle, walk, run, sit, loading, sleep, wake, leftPaw, rightPaw, bothPaws, drag, fall, purr, stretch, meow, roll, play, pushUp, pushDown, leap }
+enum Act { idle, walk, run, sit, sleep, wake, leftPaw, rightPaw, bothPaws, drag, fall, purr, stretch, meow, roll, play, pushUp, pushDown, leap }
 enum EyeMode { open = 0, happy = 1, closed = 2, dizzy = 3, pet = 4 }
 
 static class Acts
@@ -251,7 +251,7 @@ sealed class Animator
             case Act.leap: rate = 43; break;
             case Act.pushUp: case Act.pushDown: rate = 45; break;
             case Act.walk: case Act.run: case Act.drag: case Act.roll: rate = 34; break;
-            case Act.sleep: case Act.sit: case Act.loading: rate = 11; break;
+            case Act.sleep: case Act.sit: rate = 11; break;
             case Act.play: rate = 24; break;
         }
         // Whole-body rotations wrap, so unwind them before blending back.
@@ -311,9 +311,6 @@ sealed class Animator
         break; case Act.leap: leap(ref p);
         break; case Act.sit: sit(ref p);
         break; case Act.play: toy.Pose(ref p, t);
-        break; case Act.loading:
-            sit(ref p);
-            p.headRoll = sin(time * 2.6f) * 0.2f; p.head.y = -sin(time * 2.6f) * 2.5f;
         break; case Act.sleep:
             if (t < .45f)
             {
@@ -388,7 +385,7 @@ sealed class Animator
             p.head += new V3(-9, 9 * side, -10) * lift;
             p.headRoll -= .16f * side * lift;
         }
-        if (act == Act.sit || act == Act.loading || act == Act.sleep) {
+        if (act == Act.sit || act == Act.sleep) {
             // Leave the tail on the same side as the stroke, with the
             // head still looking into the screen as the right paw settles.
             float side = atPage ? -1 : viewSide;
@@ -405,7 +402,7 @@ sealed class Animator
         if (Style.OnlyBlackCat && (act == Act.idle || act == Act.walk || act == Act.run || tapping))
             LowerTail(ref p);
         if (time > blinkAt && (act == Act.idle || act == Act.sit || act == Act.walk ||
-            act == Act.loading || act == Act.play)) p.eyeOpen = 0;
+            act == Act.play)) p.eyeOpen = 0;
         if (act == Act.idle || act == Act.sit)
         {
             float u = time - twitchAt;

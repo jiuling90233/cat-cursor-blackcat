@@ -351,7 +351,7 @@ sealed class Overlay
             var previousScriptPoint = default(P2);
             Native.GetCursorPos(out var at); double S = Native.Scale(at), before = 0, slow = 1, raise = 0, scripted = 0;
             follower.jump(new P2(at.x / S + 60, -at.y / S + 30)); win.Canvas(8, 8).Clear(); win.Present(at.x, at.y, 0); win.Show(true);
-            bool busy = false, menu = false, away = false, swapped = false, deaf = false;
+            bool menu = false, away = false, swapped = false, deaf = false;
             uint lastInput = 0;
             double pointerScale = 0; bool showingDot = false;
             string toy = model.set.toy;
@@ -380,8 +380,6 @@ sealed class Overlay
                 if (poll)     // things that only need checking a few times a second
                 {
                     slow = 0; swapped = Native.GetSystemMetrics(23) != 0;
-                    var ci = new Native.CURSORINFO { size = System.Runtime.InteropServices.Marshal.SizeOf(typeof(Native.CURSORINFO)) };
-                    busy = Native.GetCursorInfo(ref ci) && (ci.cursor == SystemPointer.Starting || ci.cursor == SystemPointer.Wait);
                     var gt = new Native.GUITHREAD { size = System.Runtime.InteropServices.Marshal.SizeOf(typeof(Native.GUITHREAD)) };
                     menu = Native.GetGUIThreadInfo(0, ref gt) && (gt.flags & 0x14) != 0;
                     away = script == null && Native.Fullscreen();       // a full-screen game, including borderless windows
@@ -397,7 +395,7 @@ sealed class Overlay
                 if (script != null) { scripted += dt; if (!(script(scripted) is MouseSample x)) { done?.Invoke(); return; } m = x; }
                 else
                 {
-                    m = new MouseSample { p = new P2(at.x / S, -at.y / S), left = Down(swapped ? 2 : 1), right = Down(swapped ? 1 : 2), other = Down(4), leftClicks = swapped ? ears.right : ears.left, rightClicks = swapped ? ears.left : ears.right, otherClicks = ears.other, scroll = ears.scroll, scrollMixed = ears.scrollMixed, volume = volume.Step(poll, away), busy = busy, small = menu, typed = typed };
+                    m = new MouseSample { p = new P2(at.x / S, -at.y / S), left = Down(swapped ? 2 : 1), right = Down(swapped ? 1 : 2), other = Down(4), leftClicks = swapped ? ears.right : ears.left, rightClicks = swapped ? ears.left : ears.right, otherClicks = ears.other, scroll = ears.scroll, scrollMixed = ears.scrollMixed, volume = volume.Step(poll, away), small = menu, typed = typed };
                 }
                 bool moved = script == null ? at.x != previousPoint.x || at.y != previousPoint.y :
                     m.p.x != previousScriptPoint.x || m.p.y != previousScriptPoint.y;

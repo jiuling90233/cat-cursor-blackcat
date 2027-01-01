@@ -19,7 +19,7 @@ struct MouseSample
     public double scroll;                              // +6 for an upward detent, -6 for a downward one
     public bool scrollMixed;                           // both vertical directions in a single frame
     public float? volume;                               // set when the volume just changed
-    public bool busy, small, typed;
+    public bool small, typed;
 
     // Edges can arrive after a short tap has already been released. Never
     // synthesize a second sound when we fall back to a still-held button.
@@ -278,7 +278,7 @@ sealed class Follower
             restartFrom = crossed ? from : (P2?)null,
             advance = leavingHead && !crossed ? hypot(x, y) : moved
         };
-        bool passive = !m.direct && !m.busy && !m.small && !m.scrollMixed;
+        bool passive = !m.direct && !m.small && !m.scrollMixed;
         if (!onCat || !passive) watchedHead = null;
         watchPeak = watchedHead.HasValue ? Math.Max(watchPeak, y / k) : 0;
 
@@ -355,13 +355,13 @@ sealed class Follower
             wanted = anim.heading;
             alignUntil = clock + .18;
         }
-        if (act == Act.purr && (m.direct || m.busy || hypot(m.p.x - petCenter.x, m.p.y - petCenter.y) > 115))
+        if (act == Act.purr && (m.direct || hypot(m.p.x - petCenter.x, m.p.y - petCenter.y) > 115))
         {
             // Intentional input takes priority over passive reactions.
             anim.play(Act.idle);
             act = anim.act;
         }
-        var shake = Gesture(from, dx, dt, free && !m.direct && !m.scrollMixed && !m.busy && !wheel.active);
+        var shake = Gesture(from, dx, dt, free && !m.direct && !m.scrollMixed && !wheel.active);
 
         double napTime = toy == Plaything.none ? 40 : 80;
         bool sleepy = idle > napTime && allowSleep;
@@ -570,7 +570,6 @@ sealed class Follower
             if (act == Act.sleep && anim.t > 3 && distance < 90) anim.play(Act.wake);
             else anim.play(unit > (act == Act.run ? 190 : 260) ? Act.run : Act.walk);
         }
-        else if (m.busy) Rest(Act.loading);
         else if (act == Act.sleep && idle < 0.1) anim.play(Act.wake);
         else if (sleepy) Rest(Act.sleep);
         else if (anim.drowsy > 0) Rest(Act.sit);

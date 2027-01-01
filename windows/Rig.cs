@@ -16,7 +16,7 @@ struct Uniforms
 {
     public V4 view, headC, headF, headL, headU, fur, fur2, eye, pupil, outline, line, inner, acc;
     public V4 p1;       // pattern, outline width, eye mode, eye open
-    public V4 p2;       // mouth, spinner (-1 = none), nose, eye size
+    public V4 p2;       // mouth, padding, nose, eye size
     public V4 p3;       // shadow alpha, pupil size, animal, black-cat rendering
     public V4 gaze;     // offset in the face's left/up axes, measured in eye radii
     public V4 bounds;   // conservative pixel rectangle for the black cat
@@ -260,13 +260,13 @@ struct Rig
         output.Reset();
         var rig = Project(a, output, bones);
         if (a.pawContact is V2 target) rig.AlignPaw(target, a);
-        return rig.Run(s, a.eyes, a.act == Act.loading ? frac(a.time * 1.1f) : -1, a.time, 1);
+        return rig.Run(s, a.eyes, a.time, 1);
     }
 
-    public static RigFrame Build(Pose pose, Style s, float heading, EyeMode eyes, float spinner, float time, float shadow = 1) =>
-        new Rig(new RigFrame(), true, pose, heading).Run(s, eyes, spinner, time, shadow);
+    public static RigFrame Build(Pose pose, Style s, float heading, EyeMode eyes, float time, float shadow = 1) =>
+        new Rig(new RigFrame(), true, pose, heading).Run(s, eyes, time, shadow);
 
-    RigFrame Run(Style s, EyeMode eyes, float spinner, float time, float shadow)
+    RigFrame Run(Style s, EyeMode eyes, float time, float shadow)
     {
         // Torso
         var axis = (pose.chest - pose.hip).Unit;
@@ -389,7 +389,7 @@ struct Rig
         o.u.outline = Style.Vec(s.outline); o.u.inner = Style.Vec(s.inner); o.u.acc = Style.Vec(s.accessoryColor);
         o.u.line = new V4(Line(fur.x), Line(fur.y), Line(fur.z), 1);
         o.u.p1 = new V4((int)s.pattern, 3.4f * s.outlineWidth, (int)eyes, pose.eyeOpen);
-        o.u.p2 = new V4(pose.mouth, spinner, s.nose ? 1 : 0, s.eyeSize);
+        o.u.p2 = new V4(pose.mouth, 0, s.nose ? 1 : 0, s.eyeSize);
         o.u.p3 = new V4(0.17f * shadow, s.pupilSize, (int)s.animal, Style.OnlyBlackCat ? 1 : 0);
         // Project one screen-space gaze into the moving head frame. Both
         // pupils use the same offset, including when the head is tilted.

@@ -9,7 +9,6 @@ static class Native
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int l, t, r, b; }
     [StructLayout(LayoutKind.Sequential, Pack = 1)] public struct BLEND { public byte op, flags, alpha, format; }
     [StructLayout(LayoutKind.Sequential)] public struct MSG { public IntPtr hwnd; public uint message; public IntPtr w, l; public uint time; public POINT p; public uint extra; }
-    [StructLayout(LayoutKind.Sequential)] public struct CURSORINFO { public int size, flags; public IntPtr cursor; public POINT p; }
     [StructLayout(LayoutKind.Sequential)] public struct RAWDEVICE { public ushort page, usage; public int flags; public IntPtr target; }
     [StructLayout(LayoutKind.Sequential)] public struct LASTINPUT { public int size; public uint time; }
     [StructLayout(LayoutKind.Sequential)] public struct GUITHREAD { public int size, flags; public IntPtr active, focus, capture, menuOwner, moveSize, caret; public RECT rc; }
@@ -34,7 +33,6 @@ static class Native
     [DllImport("user32.dll")] public static extern bool TranslateMessage(ref MSG m);
     [DllImport("user32.dll")] public static extern IntPtr DispatchMessage(ref MSG m);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
-    [DllImport("user32.dll")] public static extern bool GetCursorInfo(ref CURSORINFO c);
     [DllImport("user32.dll")] public static extern IntPtr LoadCursor(IntPtr inst, IntPtr name);
     [DllImport("user32.dll", SetLastError = true)] public static extern bool SetSystemCursor(IntPtr cursor, uint id);
     [DllImport("user32.dll")] public static extern IntPtr CreateIconIndirect(ref ICONINFO i);
@@ -143,7 +141,6 @@ static class Reach
 static class SystemPointer
 {
     static readonly uint[] Ids = { 32512, 32650 };      // the arrow, and the arrow with a spinner
-    public static readonly IntPtr Arrow = Native.LoadCursor(IntPtr.Zero, (IntPtr)32512), Starting = Native.LoadCursor(IntPtr.Zero, (IntPtr)32650), Wait = Native.LoadCursor(IntPtr.Zero, (IntPtr)32514);
     static readonly object gate = new object(); static bool changed;
 
     public static void Replace(bool dot, double scale)
