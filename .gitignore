@@ -1,0 +1,22 @@
+# .NET and local builds
+**/bin/
+**/obj/
+**/out/
+.vs/
+.vscode/
+*.user
+*.suo
+*.pdb
+*.exe
+*.cso
+*.zip
+*.log
+
+# Local settings and captures
+settings.json
+styles.json
+catcursor-error.txt
+*.mp4
+*.bak
+.env
+.env.*

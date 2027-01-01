@@ -6,7 +6,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 
-/// Short sounds for what the cat does. The files are made by promo/sound.py and live inside the .exe.
+/// Embedded WAV resources; the black-cat effects are trimmed real recordings.
 static class Sounds
 {
     public static readonly string[] Names = new[] { "tap", "tap2", "roll", "purr", "fall" }.Concat(Enum.GetNames(typeof(Animal)).Select(a => "voice-" + a)).ToArray();
@@ -33,6 +33,7 @@ static class Sounds
     sealed class Wave { public Format f; public short[] samples; }
     static readonly Dictionary<string, Wave> cache = new Dictionary<string, Wave>();
     static readonly Dictionary<string, DateTime> began = new Dictionary<string, DateTime>();
+    static readonly HashSet<string> active = new HashSet<string>();
     static int playing;
 
     static Wave Load(string n)
@@ -59,11 +60,13 @@ static class Sounds
         var n = Name(a, animal); if (n == null) return;
         lock (began)    // holding a volume key must not stutter
         {
-            if (!n.StartsWith("tap") && began.TryGetValue(n, out var t) && (DateTime.UtcNow - t).TotalSeconds < 0.45) return;
+            bool tap = n.StartsWith("tap");
+            if (!tap && (active.Contains(n) || began.TryGetValue(n, out var t) && (DateTime.UtcNow - t).TotalSeconds < 0.45)) return;
             if (playing >= 6) return;
             began[n] = DateTime.UtcNow; playing++;
+            if (!tap) active.Add(n);
         }
-        ThreadPool.QueueUserWorkItem(_ => { try { Out(n, volume); } finally { lock (began) playing--; } });      // waking the speakers must never stall the cat
+        ThreadPool.QueueUserWorkItem(_ => { try { Out(n, volume); } finally { lock (began) { playing--; active.Remove(n); } } });      // waking the speakers must never stall the cat
     }
     static bool Out(string n, double volume)
     {

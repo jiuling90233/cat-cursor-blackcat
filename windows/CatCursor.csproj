@@ -25,7 +25,48 @@
     <Reference Include="System.Web.Extensions" />
     <Reference Include="WindowsFormsIntegration" />
     <EmbeddedResource Include="cat.hlsl" LogicalName="cat.hlsl" />
-    <EmbeddedResource Include="..\Languages\*.json" LogicalName="lang.%(Filename)%(Extension)" WithCulture="false" />
+    <EmbeddedResource Include="..\Languages\zh-Hans.json" LogicalName="lang.zh-Hans.json" WithCulture="false" />
     <EmbeddedResource Include="..\Sounds\*.wav" LogicalName="%(Filename)%(Extension)" />
   </ItemGroup>
+
+  <!-- Keep source-only builds working without the Windows SDK. When fxc is
+       present, compile once and ship the bytecode inside the same executable. -->
+  <Target Name="EmbedCatShaders" BeforeTargets="AssignTargetPaths" Condition="'$(OS)' == 'Windows_NT'">
+    <ItemGroup Condition="'$(CatFxc)' == ''">
+      <_CatCompiler Include="$(MSBuildProgramFiles32)\Windows Kits\10\bin\10.*\x64\fxc.exe" />
+    </ItemGroup>
+    <PropertyGroup Condition="'@(_CatCompiler)' != ''">
+      <_CatTools>@(_CatCompiler->Reverse())</_CatTools>
+      <CatFxc>$(_CatTools.Split(';').GetValue(0))</CatFxc>
+    </PropertyGroup>
+    <ItemGroup Condition="Exists('$(CatFxc)')">
+      <EmbeddedResource Include="$(IntermediateOutputPath)cat.vs.cso" LogicalName="cat.vs.cso" WithCulture="false" />
+      <EmbeddedResource Include="$(IntermediateOutputPath)cat.fs.cso" LogicalName="cat.fs.cso" WithCulture="false" />
+      <FileWrites Include="$(IntermediateOutputPath)cat.vs.cso;$(IntermediateOutputPath)cat.fs.cso" />
+    </ItemGroup>
+  </Target>
+  <Target Name="CompileCatShaders" AfterTargets="EmbedCatShaders" Condition="Exists('$(CatFxc)')"
+          Inputs="cat.hlsl;$(MSBuildProjectFullPath);$(CatFxc)"
+          Outputs="$(IntermediateOutputPath)cat.vs.cso;$(IntermediateOutputPath)cat.fs.cso">
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <Exec Command="&quot;$(CatFxc)&quot; /nologo /O3 /T vs_4_0 /E vs /Fo &quot;$(IntermediateOutputPath)cat.vs.cso&quot; cat.hlsl" />
+    <Exec Command="&quot;$(CatFxc)&quot; /nologo /O3 /T ps_4_0 /E fs /Fo &quot;$(IntermediateOutputPath)cat.fs.cso&quot; cat.hlsl" />
+  </Target>
+  <!-- Optional developer check. No desktop input, live settings or visible overlay. -->
+  <Target Name="VerifyCatCursor" AfterTargets="Build"
+          Condition="'$(CatVerify)' == 'true' and '$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_CheckDir>$([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'verify'))</_CheckDir>
+      <_CheckReport>$(_CheckDir)\results.txt</_CheckReport>
+    </PropertyGroup>
+    <MakeDir Directories="$(_CheckDir)" />
+    <Message Importance="high" Text="Cat Cursor checks - $(_CheckReport)" />
+    <Exec Command="&quot;$(TargetPath)&quot; --logictest &quot;$(_CheckReport)&quot; --render"
+          EnvironmentVariables="CATCURSOR_DIR=$(_CheckDir)\profile" Timeout="120000" />
+    <ReadLinesFromFile File="$(_CheckReport)">
+      <Output TaskParameter="Lines" ItemName="_CatChecks" />
+    </ReadLinesFromFile>
+    <Error Condition="'@(_CatChecks->Count())' == '0'" Text="No test results found." />
+    <Message Importance="high" Text="Cat Cursor checks passed (@(_CatChecks->Count()))" />
+  </Target>
 </Project>

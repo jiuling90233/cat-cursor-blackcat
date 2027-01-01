@@ -14,10 +14,10 @@ static class Still
     public static void Live(Surface to, Animator a, Style s, float scale, float ox = 0, float oy = 0, bool bones = false)
     {
         bool pic = s.animal == Animal.picture;
-        var f = Rig.Build(a.pose, s, a.heading + a.spin, a.eyes, a.act == Act.loading ? M.frac(a.time * 1.1f) : -1, a.time);
+        var f = Rig.BuildInto(to.LiveFrame, a, s, bones);
         if (pic) to.Clear(); else Renderer.Shared.Draw(f, to, scale, ox, oy);
         if (!pic && !bones && !Effects.Active(a)) return;
-        using (var g = Graphics.FromImage(to.bmp)) { Effects.Setup(g, to.h, scale, ox, oy); if (pic) Sticker.Draw(g, a, s); Effects.Draw(g, a, f, s, bones && !pic); }
+        using (var g = Graphics.FromImage(to.bmp)) { Effects.Setup(g, to.View.Height, scale, ox, oy); if (pic) Sticker.Draw(g, a, s); Effects.Draw(g, a, f, s, bones && !pic); }
     }
 
     public static Bitmap Image(Style s, Act act = Act.idle, float t = 0, float heading = -2.3f, float scale = 2, RectangleF? crop = null, float shadow = 1, bool bones = false, Func<Pose, Pose> tweak = null)
@@ -34,7 +34,7 @@ static class Still
             }
             else
             {
-                var f = Rig.Build(tweak == null ? a.pose : tweak(a.pose), s, heading + a.spin, a.eyes, act == Act.loading ? M.frac(t) : -1, t, shadow);
+                var f = Rig.Build(tweak == null ? a.pose : tweak(a.pose), s, a.bodyHeading + a.spin, a.eyes, act == Act.loading ? M.frac(t) : -1, t, shadow);
                 Renderer.Shared.Draw(f, to, scale, r.X, r.Y);
                 using (var g = Graphics.FromImage(to.bmp)) { Effects.Setup(g, h, scale, r.X, r.Y); Effects.Draw(g, a, f, s, bones); }
             }
@@ -93,6 +93,24 @@ static class Still
             o.Write((short)0); o.Write((short)1); o.Write((short)sizes.Length); int at = 6 + 16 * sizes.Length;
             for (int i = 0; i < sizes.Length; i++) { o.Write((byte)sizes[i]); o.Write((byte)sizes[i]); o.Write((short)0); o.Write((short)1); o.Write((short)32); o.Write(parts[i].Length); o.Write(at); at += parts[i].Length; }
             foreach (var p in parts) o.Write(p);
+        }
+    }
+
+    public static void PetSheet(string path)
+    {
+        const int cw = 240, ch = 220;
+        var times = new[] { new[] { .15f, .35f, .6f, .95f }, new[] { .2f, .55f, .9f, 1.35f } };
+        using (var sheet = new Bitmap(cw * 4, ch * 2, PixelFormat.Format32bppArgb)) using (var g = Graphics.FromImage(sheet))
+        {
+            g.Clear(Style.Rgb("E8E8E8")); g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            for (int seated = 0; seated < 2; seated++) for (int k = 0; k < 4; k++)
+            {
+                var a = new Animator { heading = -2.3f, petSide = 1 }; a.play(Act.purr);
+                if (seated == 1) { a.play(Act.idle); a.play(Act.purr); }
+                a.seek(times[seated][k]);
+                using (var frame = new Surface(cw, ch)) { Live(frame, a, Style.Builtins[0], 1); g.DrawImage(frame.bmp, k * cw, seated * ch, cw, ch); }
+            }
+            sheet.Save(path, ImageFormat.Png);
         }
     }
 

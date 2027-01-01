@@ -14,7 +14,7 @@ static class Effects
     {
         foreach (char c in s ?? "")
         {
-            string n = c >= 0x3040 && c < 0x3100 ? "Yu Gothic UI" : c >= 0x2E80 && c < 0xA000 || c >= 0xFF00 && c < 0xFFEF ? (Lang.Now.code.StartsWith("ja") ? "Yu Gothic UI" : "Microsoft YaHei") : c >= 0xAC00 && c < 0xD7B0 ? "Malgun Gothic" : c >= 0x0900 && c < 0x0E00 ? "Nirmala UI" : c >= 0x0E00 && c < 0x0F00 ? "Leelawadee UI" : null;
+            string n = c >= 0x3040 && c < 0x3100 ? "Yu Gothic UI" : c >= 0x2E80 && c < 0xA000 || c >= 0xFF00 && c < 0xFFEF ? "Microsoft YaHei" : c >= 0xAC00 && c < 0xD7B0 ? "Malgun Gothic" : c >= 0x0900 && c < 0x0E00 ? "Nirmala UI" : c >= 0x0E00 && c < 0x0F00 ? "Leelawadee UI" : null;
             if (n == null) continue;
             lock (fonts) { if (!fonts.TryGetValue(n, out var f)) { try { f = new FontFamily(n); } catch (ArgumentException) { f = FontFamily.GenericSansSerif; } fonts[n] = f; } return f; }
         }
@@ -22,7 +22,12 @@ static class Effects
     }
     static readonly System.Collections.Generic.Dictionary<string, FontFamily> fonts = new System.Collections.Generic.Dictionary<string, FontFamily>();
 
-    public static bool Active(Animator a) => a.toyShow > 0.02f || a.act == Act.leftPaw || a.act == Act.rightPaw || a.act == Act.bothPaws || a.act == Act.sleep || a.act == Act.meow || a.act == Act.purr || a.act == Act.fall;
+    static float Impact(float t) => (t - .09f) / .3f;
+    static float HeartTime(float t, int i) => (t - .22f - i * .32f) / .86f;
+    public static bool Active(Animator a) => a.toyShow > .02f || a.act == Act.meow ||
+        (a.tapping && Impact(a.t) > 0 && Impact(a.t) < 1) ||
+        (a.act == Act.sleep && a.t > 1.2f) || (a.act == Act.fall && a.t > .8f) ||
+        (a.seatedPet && HeartTime(a.t, 0) > 0 && HeartTime(a.t, 1) < 1);
 
     /// Sets up `g` so that canvas units, y up, land on the picture.
     public static void Setup(Graphics g, int h, float scale, float ox = 0, float oy = 0)
@@ -43,12 +48,17 @@ static class Effects
         {
             case Act.leftPaw: case Act.rightPaw: case Act.bothPaws:
             {
-                float k = (t - 0.09f) / 0.3f; if (k <= 0 || k >= 1) break;
+                float k = Impact(t); if (k <= 0 || k >= 1) break;
                 double way = Math.Atan2(Math.Sin(a.heading) * 0.42, Math.Cos(a.heading));
+                using var halo = Round(Fade(White, .8 * (1 - k)), 1.7f + 2.4f);
+                using var mark = Round(Grey(.1, 1 - k), 1.7f);
                 for (int i = -2; i <= 2; i++)
                 {
                     double q = way + i * 0.5; float r0 = 9 + 7 * k, r1 = r0 + 7 * (1 - k * 0.6f), ux = Cos(q), uy = Sin(q) * 0.75f;
-                    Line(g, new[] { new PointF(f.paw.x + ux * r0, f.paw.y + uy * r0), new PointF(f.paw.x + ux * r1, f.paw.y + uy * r1) }, Grey(0.1, 1 - k), 1.7f, Fade(White, 0.8 * (1 - k)));
+                    var start = new PointF(f.paw.x + ux * r0, f.paw.y + uy * r0);
+                    var end = new PointF(f.paw.x + ux * r1, f.paw.y + uy * r1);
+                    g.DrawLine(halo, start, end);
+                    g.DrawLine(mark, start, end);
                 }
                 break;
             }
@@ -72,19 +82,19 @@ static class Effects
                 Text(g, s.Says, 0, 0, 23, Grey(0.04, al), null, 0.03f); g.Restore(st);
                 break;
             }
-            case Act.purr:
+            case Act.purr when a.seatedPet:
             {
-                for (int i = 0; i < 4; i++)
+                // Only the seated response gets a pair of small, staggered hearts.
+                for (int i = 0; i < 2; ++i)
                 {
-                    float k = t / 1.5f - i * 0.16f; if (k <= 0 || k >= 1) continue;
-                    Heart(g, hx + (i % 2 == 0 ? 1 : -1) * (17 + i * 4) + Sin(k * 8) * 2, top - 8 + 34 * k, 5.5f + i % 3 * 1.6f, Fade(accent, 1 - k * k), Fade(White, 1 - k * k));
+                    float k = HeartTime(t, i);
+                    if (k <= 0 || k >= 1) continue;
+                    float side = i == 0 ? a.petSide : -a.petSide;
+                    float alpha = M.smooth(k / .15f) * (1 - M.smooth((k - .55f) / .45f));
+                    float x = hx + side * (26 + 5 * k);
+                    Heart(g, x, top - 8 + 23 * k, (5.6f - i * .85f) * (.76f + .24f * alpha),
+                          Fade(accent, alpha), Fade(White, .66f * alpha));
                 }
-                float v = Sin(t * 45);
-                foreach (int side in new[] { -1, 1 }) for (int i = 0; i < 2; i++)
-                    {
-                        float x = 120 + side * ((i == 0 ? 46 : 51) + v), c = x + side * 10 / 3f;
-                        using (var p = Round(Grey(0.45, i == 0 ? 0.75 : 0.35), 1.6f)) g.DrawBezier(p, x, 82, c, 89.3f, c, 96.7f, x, 104);
-                    }
                 break;
             }
             case Act.fall when t > 0.8f:
@@ -99,17 +109,12 @@ static class Effects
         for (int i = 0; i < f.bones.Count; i++)
         {
             var col = Style.Rgb(cols[i % 8]); var pts = f.bones[i].Select(p => new PointF(p.x, p.y)).ToArray();
-            Line(g, pts, col, 1.3f, null);
+            using (var pen = Round(col, 1.3f)) g.DrawLines(pen, pts);
             using (var p = new Pen(col, 0.7f)) foreach (var q in pts) { g.FillEllipse(Brushes.White, q.X - 1.5f, q.Y - 1.5f, 3, 3); g.DrawEllipse(p, q.X - 1.5f, q.Y - 1.5f, 3, 3); }
         }
     }
 
     static Pen Round(Color c, float w) => new Pen(c, w) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
-    static void Line(Graphics g, PointF[] p, Color c, float w, Color? halo)
-    {
-        if (halo is Color h) using (var q = Round(h, w + 2.4f)) g.DrawLines(q, p);
-        using (var q = Round(c, w)) g.DrawLines(q, p);
-    }
     static void Oval(Graphics g, RectangleF r, float w, float al)
     {
         using (var b = new SolidBrush(Fade(Color.White, al))) g.FillEllipse(b, r);

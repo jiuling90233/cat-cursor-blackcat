@@ -26,8 +26,10 @@ static class Native
     [DllImport("gdi32.dll")] public static extern IntPtr CreateBitmap(int w, int h, uint planes, uint bpp, byte[] bits);
 
     [DllImport("user32.dll", SetLastError = true)] public static extern bool UpdateLayeredWindow(IntPtr h, IntPtr screen, ref POINT at, ref SIZE size, IntPtr src, ref POINT from, int key, ref BLEND b, int flags);
+    [DllImport("user32.dll", SetLastError = true)] public static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int how);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int ht, int flags);
+    [DllImport("user32.dll")] public static extern uint MsgWaitForMultipleObjectsEx(uint count, IntPtr handles, uint timeout, uint mask, uint flags);
     [DllImport("user32.dll")] public static extern bool PeekMessage(out MSG m, IntPtr h, uint a, uint b, uint remove);
     [DllImport("user32.dll")] public static extern bool TranslateMessage(ref MSG m);
     [DllImport("user32.dll")] public static extern IntPtr DispatchMessage(ref MSG m);
@@ -46,6 +48,8 @@ static class Native
     [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUT l);
     [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint thread, ref GUITHREAD g);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern IntPtr GetShellWindow();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder name, int length);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] public static extern IntPtr OpenInputDesktop(int flags, bool inherit, uint access);
     [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr d);
@@ -55,7 +59,11 @@ static class Native
     [DllImport("advapi32.dll")] public static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
     [DllImport("advapi32.dll")] public static extern bool GetTokenInformation(IntPtr token, int what, out int value, int size, out int used);
     [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(POINT p, int flags);
+    [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h, int flags);
     [DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO i);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll", SetLastError = true)] public static extern bool RegisterHotKey(IntPtr h, int id, int mods, int key);
     [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr h, int id);
     [DllImport("user32.dll", SetLastError = true)] public static extern int SendInput(int n, MOUSEINPUT[] i, int size);
@@ -63,8 +71,47 @@ static class Native
     [DllImport("dwmapi.dll")] public static extern int DwmFlush();
     [DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int state);
     [DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint ms);
+    [DllImport("winmm.dll")] public static extern uint timeEndPeriod(uint ms);
 
     public static double Scale(POINT p) => GetDpiForMonitor(MonitorFromPoint(p, 2), 0, out var x, out _) == 0 && x > 0 ? x / 96.0 : 1;
+
+    public static bool Fullscreen()
+    {
+        var h = GetForegroundWindow();
+        bool exclusive = SHQueryUserNotificationState(out int state) == 0 && state == 3;
+        return Fullscreen(h, exclusive);
+    }
+
+    // Explorer's desktop takes focus during rubber-band selection and covers
+    // the whole monitor. Some Windows versions host the icons in a WorkerW.
+    internal static bool DesktopHost(string name, uint pid, uint shellPid) =>
+        (name == "Progman" || name == "WorkerW") && pid != 0 && pid == shellPid;
+
+    internal static bool Fullscreen(IntPtr h, bool exclusive)
+    {
+        if (h == IntPtr.Zero) return exclusive;
+        var shell = GetShellWindow();
+        if (h == shell) return false;
+        if (shell != IntPtr.Zero)
+        {
+            GetWindowThreadProcessId(h, out uint pid);
+            GetWindowThreadProcessId(shell, out uint shellPid);
+            if (pid == shellPid)
+            {
+                var name = new System.Text.StringBuilder(64);
+                GetClassName(h, name, name.Capacity);
+                if (DesktopHost(name.ToString(), pid, shellPid)) return false;
+            }
+        }
+        if (exclusive) return true;
+        if (!IsWindowVisible(h) || !GetWindowRect(h, out var w)) return false;
+        var monitor = MonitorFromWindow(h, 1);
+        var info = new MONITORINFO { size = 40 };
+        return monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info) && CoversMonitor(w, info.all, GetWindowLong(h, -16));
+    }
+
+    public static bool CoversMonitor(RECT w, RECT monitor, int style) =>
+        (style & 0x00C00000) == 0 && w.l <= monitor.l + 1 && w.t <= monitor.t + 1 && w.r >= monitor.r - 1 && w.b >= monitor.b - 1;
 }
 
 /// How much of the mouse Windows lets us hear right now.
@@ -153,17 +200,32 @@ static class SystemVolume
         [PreserveSig] int SetChannelVolumeLevel(int c, float db, IntPtr ctx); [PreserveSig] int SetChannelVolumeLevelScalar(int c, float v, IntPtr ctx); [PreserveSig] int GetChannelVolumeLevel(int c, out float db); [PreserveSig] int GetChannelVolumeLevelScalar(int c, out float v);
         [PreserveSig] int SetMute(bool m, IntPtr ctx); [PreserveSig] int GetMute(out bool m);
     }
-    static IEnumerator all;
     public static float? Read()
     {
+        // Own the COM wrappers on the worker that created them. The
+        // default endpoint may disappear at any stage of a sample.
+        IEnumerator all = null;
+        IDevice device = null;
+        object endpoint = null;
         try
         {
-            all = all ?? (IEnumerator)new Enumerator();
-            if (all.GetDefaultAudioEndpoint(0, 1, out var d) != 0) return null;      // no speakers
-            var iid = typeof(IVolume).GUID; int hr = d.Activate(ref iid, 23, IntPtr.Zero, out var o); Marshal.ReleaseComObject(d);
-            if (hr != 0) return null;
-            var v = (IVolume)o; v.GetMute(out var mute); v.GetMasterVolumeLevelScalar(out var x); Marshal.ReleaseComObject(o); return mute ? 0 : x;
+            all = (IEnumerator)new Enumerator();
+            if (all.GetDefaultAudioEndpoint(0, 1, out device) != 0 || device == null) return null;
+            var iid = typeof(IVolume).GUID;
+            if (device.Activate(ref iid, 23, IntPtr.Zero, out endpoint) != 0 || !(endpoint is IVolume v)) return null;
+            if (v.GetMute(out var mute) != 0) return null;
+            if (mute) return 0;
+            return v.GetMasterVolumeLevelScalar(out var x) == 0 ? x : (float?)null;
         }
-        catch (COMException) { all = null; return null; }
+        catch (Exception e) when (e is COMException || e is UnauthorizedAccessException || e is InvalidCastException)
+        {
+            return null;
+        }
+        finally
+        {
+            if (endpoint != null) Marshal.ReleaseComObject(endpoint);
+            if (device != null) Marshal.ReleaseComObject(device);
+            if (all != null) Marshal.ReleaseComObject(all);
+        }
     }
 }

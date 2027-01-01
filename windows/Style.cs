@@ -33,7 +33,7 @@ sealed class Style
     public static string Word(Animal a) => new[] { "MEOW!", "YIP!", "SQUEAK!", "ROAR!", "WOOF!", "HEY!" }[(int)a];
 
     public static readonly Style[] Builtins = {
-        new Style { id = "midnight" },
+        new Style { id = "midnight", head = OnlyBlackCat ? 1f : 1f, ears = OnlyBlackCat ? 1f : 1f, chub = OnlyBlackCat ? 1.46f : 1f, tail = OnlyBlackCat ? 0.9f : 1f, fluff = OnlyBlackCat ? 1.2f : 1f, eye = OnlyBlackCat ? "E3AE3C" : "E5B437", eyeSize = OnlyBlackCat ? 0.795f : 1f, pupilSize = OnlyBlackCat ? 0.82f : 0.68f, inner = OnlyBlackCat ? "33262A" : "161616", nose = OnlyBlackCat },
         new Style { id = "marmalade", name = "Marmalade", pattern = Pattern.tabby, fur = "F08C2E", fur2 = "B9531A", eye = "FFFFFF", pupil = "1A1210", pupilSize = 0.84f, inner = "F6B07A" },
         new Style { id = "tuxedo", name = "Tuxedo", pattern = Pattern.tuxedo, fur = "17181C", fur2 = "FBFAF6", eye = "8CCB5E", pupil = "0B0B0B", pupilSize = 0.7f, outline = "D9DCE3", inner = "E9A7A7", nose = true, accessory = Accessory.bow },
         new Style { id = "calico", name = "Calico", pattern = Pattern.patches, fur = "FBF5EA", fur2 = "E58A3A", eye = "5B9E6B", pupil = "171310", pupilSize = 0.74f, outline = "C9BBA6", inner = "F2B6AC", nose = true },
@@ -46,6 +46,10 @@ sealed class Style
         new Style { id = "santa", name = "Santa Paws", accessory = Accessory.santa },
         new Style { id = "frog", name = "Emoji", animal = Animal.picture, word = "RIBBIT!" },
     };
+    /// Only the black cat ships. Flip to false and rebuild to bring every character and the style editor back.
+    public const bool OnlyBlackCat = true;
+    public static bool CanEditStyles => !OnlyBlackCat;
+    public static IEnumerable<Style> Shown => OnlyBlackCat ? Builtins.Where(x => x.id == "midnight") : Builtins;
     /// What people read. A style is saved with its English words, and words somebody typed are never translated.
     public string Title { get { var b = Builtins.FirstOrDefault(x => x.id == id); return b != null && b.name == name ? Lang.L("style." + id) : name; } }
     public string Says => Words.TryGetValue(word ?? "", out var k) ? Lang.L("word." + k) : word;
