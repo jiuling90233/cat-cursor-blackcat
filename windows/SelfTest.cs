@@ -587,17 +587,18 @@ static class SelfTest
     static void CheckHeadEffects()
     {
         var a = new Animator();
-        bool clear = true;
-        foreach (Act act in new[] { Act.idle, Act.sit, Act.fall })
+        bool correct = true;
+        foreach (Act act in new[] { Act.idle, Act.sit, Act.fall, Act.idle })
         {
             a.play(act);
             for (int i = 0; i < 156; i++)
             {
                 a.step(1f / 60);
-                clear &= !Effects.Active(a);
+                bool stars = act == Act.fall && a.t > .8f;
+                correct &= Effects.Active(a) == stars;
             }
         }
-        Check("resting and falling use no floating effects", clear);
+        Check("stars appear after the tumble and clear on return to idle", correct);
         a.play(Act.leftPaw); a.seek(.18f);
         bool tap = Effects.Active(a);
         a.play(Act.sleep); a.seek(2);
