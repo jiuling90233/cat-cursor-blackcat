@@ -124,6 +124,7 @@ static class SelfTest
         CheckPagePress();
         CheckMonitorEdges();
         CheckFrameReuse();
+        CheckLayerFrames();
         if (render) { CheckMenuRendering(); CheckEdgeRendering(); }
         CheckPetting();
         Check("volume talks", Does(0.1, Act.meow, (i, b) => b.m.volume = i == 1 ? 0.5f : (float?)null));
@@ -308,10 +309,11 @@ static class SelfTest
         m.typed = true;
         for (int i = 0; i < 100; ++i)
         {
+            bool visible = v.Alpha > 0;
             v.Step(dt, f, m, true, true, false);
-            if (v.Clear) clears++;
+            if (visible && v.Alpha == 0) clears++;
         }
-        Check("full-screen suspension clears the layer once and cancels the swipe",
+        Check("full-screen suspension fades out once and cancels the swipe",
             v.Away && !v.Typing && !v.Enter && v.Alpha == 0 && clears == 1 && f.anim.act == Act.idle && !f.cue.HasValue);
         m.leftClicks = m.rightClicks = m.otherClicks = 1;
         m.volume = .8f; m.scrollMixed = true;
@@ -1171,6 +1173,78 @@ static class SelfTest
         finally { surface?.Dispose(); }
     }
 
+    static void CheckLayerFrames()
+    {
+        Check("resting frames stay valid until a full second without updates",
+            !OverlayWindows.Expired(0, 999) && OverlayWindows.Expired(0, 1000));
+        Check("frame timeout survives a tick count rollover",
+            !OverlayWindows.Expired(int.MaxValue - 15, int.MinValue + 16) &&
+            OverlayWindows.Expired(int.MaxValue - 15, int.MinValue + 1000));
+
+        Surface canvas = null;
+        try
+        {
+            Surface.Resize(ref canvas, new Size(48, 40), new Size(30, 24));
+            canvas.Clear();
+            Check("transparent margins are not an opaque black frame", !Layer.SolidBlack(canvas));
+            using (var g = Graphics.FromImage(canvas.bmp))
+                g.FillRectangle(Brushes.Black, new Rectangle(Point.Empty, canvas.View));
+            Check("detect pure black inside the cropped view despite transparent padding", Layer.SolidBlack(canvas));
+            canvas.bmp.SetPixel(29, 23, Color.FromArgb(255, 1, 1, 1));
+            Check("keep a dark frame with detail in the final pixel", !Layer.SolidBlack(canvas));
+        }
+        finally { canvas?.Dispose(); }
+    }
+
+    // Opt-in native test. Keep the HWND outside the entire virtual desktop.
+    // No global input, system pointer changes, screen capture or power changes.
+    public static bool LayerTest(string path)
+    {
+        Watch(path, 20);
+        using (var windows = new OverlayWindows())
+        {
+            var desktop = System.Windows.Forms.SystemInformation.VirtualScreen;
+            var frame = new OverlayWindows.Frame { left = desktop.Left - 500, top = desktop.Top - 500, dt = 1.0 / 60 };
+            void Show(double alpha, int age = 0)
+            {
+                frame.started = unchecked(Environment.TickCount - age);
+                frame.alpha = alpha;
+                windows.Show(frame);
+            }
+            Check("no window shown before a frame arrives", !windows.CatVisible);
+            var canvas = windows.CatCanvas(1.3555, 1.3555);
+            void Draw() { canvas.Clear(); canvas.bmp.SetPixel(5, 5, Color.White); }
+            Draw(); Show(1);
+            Check("a fresh upload shows the layer", windows.CatVisible);
+            bool steady = true;
+            for (int i = 0; i < 24; i++)
+            {
+                Thread.Sleep(55);
+                steady &= windows.CatVisible;
+                Show(1);
+            }
+            Check("normal idle refresh keeps a resting cat visible", steady && windows.CatVisible);
+            Show(0);
+            Check("complete fade hides the native window", !windows.CatVisible);
+            Show(1); Show(.001);
+            Check("alpha rounded down to zero hides the window", !windows.CatVisible);
+            Show(1);
+            using (var g = Graphics.FromImage(canvas.bmp)) g.Clear(Color.Black);
+            Show(1);
+            Check("a solid black frame withdraws the layer", !windows.CatVisible);
+            Draw(); Show(1);
+            Check("good frame restores the window", windows.CatVisible);
+            Check("window hides independently when frame delivery stalls",
+                SpinWait.SpinUntil(() => { Thread.Sleep(15); return !windows.CatVisible; }, 3500));
+            Show(1, 2000);
+            Check("a late frame cannot revive the stale window", !windows.CatVisible);
+            Show(1);
+            Check("fresh frame after a stall restores the window", windows.CatVisible);
+        }
+        File.WriteAllText(path, log.ToString());
+        return ok;
+    }
+
     // Optional off-screen test. The default logic run does not require
     // creating a Direct3D device or compiling shaders.
     static unsafe void CheckMenuRendering()
@@ -1178,7 +1252,7 @@ static class SelfTest
         var style = Style.Builtins[0];
         var cat = new Animator();
         Surface canvas = null;
-        int allocated = 0, frames = 0;
+        int allocated = 0, frames = 0, blackFrames = 0;
         string mismatch = null;
         var actions = (Act[])Enum.GetValues(typeof(Act));
         try
@@ -1200,6 +1274,7 @@ static class SelfTest
                         {
                             Draw(canvas); Draw(exact);
                             Native.GdiFlush();
+                            if (Layer.SolidBlack(canvas)) blackFrames++;
                             for (int y = 0; y < view.Height && mismatch == null; y++)
                             {
                                 uint* a = (uint*)canvas.bits + y * canvas.w;
@@ -1215,6 +1290,7 @@ static class SelfTest
         }
         finally { canvas?.Dispose(); }
         Check("the menu reuses one backing bitmap per display size", allocated == 3, allocated);
+        Check("no normal cat frame is rejected as solid black", blackFrames == 0 && frames > 0, frames);
         Check("menu shrink and restore match an exact-size bitmap", mismatch == null, mismatch ?? $"{frames} frames");
     }
 

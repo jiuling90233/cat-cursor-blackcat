@@ -29,6 +29,7 @@ static class Program
             if (After("--petsheet") is string pets) { Still.PetSheet(pets); return 0; }
             if (After("--icon") is string icon) { Still.Ico(Style.Builtins[0], icon); return 0; }
             if (After("--logictest") is string log) return SelfTest.Logic(log, args.Contains("--render")) ? 0 : 1;
+            if (After("--layertest") is string layer) return SelfTest.LayerTest(layer) ? 0 : 1;
             if (After("--screentest") is string shots) return SelfTest.Screen(shots) ? 0 : 1;
             if (After("--studiotest") is string win) return SelfTest.StudioTest(win) ? 0 : 1;
             return Run(args);

@@ -2,6 +2,14 @@
 
 原项目由 [brocketdesign](https://github.com/brocketdesign/cat-cursor) 开发。仓库首个提交摘录上游 [3204369](https://github.com/brocketdesign/cat-cursor/tree/320436985a25f86e9e4518ab54f4dce4d7f83117) 中的 Windows 程序、简体中文资源和音效，作为比较基线。后续改动由 jiuling90233 整理。
 
+## 修复待机时偶发的黑框
+
+旧版把绘制和窗口消息放在同一个线程上，打字淡出后仍保留一个完全透明的置顶窗口。暂停绘制 6 秒可以复现窗口停留且无法响应的情况。是否出现纯黑矩形，还受桌面合成状态影响。
+
+- [Overlay.cs](../windows/Overlay.cs) 将猫咪和毛线球的窗口交给独立线程。它只接收一帧，提交完才允许绘制线程复用位图。猫咪静坐或打盹时仍有正常的低频更新。
+- 淡出到零就真正隐藏窗口。约一秒没有新帧时撤下旧画面，恢复系统指针。整张不透明的黑色画面和超时帧都会被丢弃。系统拒收画面时，窗口保持隐藏，稍后重建。
+- 熄屏和系统睡眠分别处理。重新亮屏、系统唤醒或显示模式改变后，等可用画面提交成功才显示。保留兼容系统的截图排除设置。
+
 ## 移除忙碌等待，保留摔倒星星
 
 - Windows 的忙碌光标不再触发等待姿势，猫可以接着跟随、坐着或接受抚摸。设置里的“等待”预览也已移除。
@@ -53,6 +61,14 @@ $exe = (Resolve-Path '.\windows\bin\Release\net48\Cat Cursor.exe').Path
 $log = Join-Path $env:TEMP 'cat-cursor-logic.txt'
 & $exe --logictest $log --render | Out-Null
 if ($LASTEXITCODE -ne 0) { Get-Content $log | Select-String '^FAIL' }
+```
+
+在有交互桌面的 Windows 上，接着运行下列命令检查真实的分层窗口。测试把窗口放在虚拟桌面外，不移动指针，也不会使电脑休眠。它检查静坐、完全淡出、纯黑帧、绘制停顿、迟到的画面和恢复显示。
+
+```powershell
+$layer = Join-Path $env:TEMP 'cat-cursor-layer.txt'
+& $exe --layertest $layer | Out-Null
+Get-Content $layer
 ```
 
 本轮自测包含拨屏后从八个方向进入的左、右、中键点击，负屏幕坐标，150% 缩放，部分相接的双屏，四角斜向慢拖和角落实际绘制比例。独立的大批量回放用于本次测量，未包含在上述命令中。

@@ -1,7 +1,7 @@
 using System;
-using System.Collections.Concurrent;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -9,26 +9,236 @@ using System.Windows.Forms;
 /// A see-through window that always stays on top.
 class Layer : NativeWindow, IDisposable
 {
-    Surface s;
-    public Layer(bool clickable) { CreateHandle(new CreateParams { Caption = "Cat Cursor layer", Style = unchecked((int)0x80000000), ExStyle = 0x80000 | 0x8 | 0x80 | 0x08000000 | (clickable ? 0 : 0x20) }); Native.SetWindowDisplayAffinity(Handle, 0x11); }   // 0x11 keeps the cat out of screenshots and screen sharing
-    public Surface Canvas(int w, int h) { Surface.Resize(ref s, w, h); return s; }
+    static readonly Guid SessionDisplayStatus = new Guid("2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5");
+    readonly bool clickable;
+    IntPtr notification;
+    bool recreate;
+    volatile bool asleep, displayOff;
+    public bool Suspended => asleep || displayOff;
+    int? failedAt;
+    public bool Visible { get; private set; }
+
+    public Layer(bool clickable) { this.clickable = clickable; Open(); }
+    void Open()
+    {
+        CreateHandle(new CreateParams { Caption = "Cat Cursor layer", Style = unchecked((int)0x80000000),
+            ExStyle = 0x80000 | 0x8 | 0x80 | 0x08000000 | (clickable ? 0 : 0x20) });
+        Native.SetWindowDisplayAffinity(Handle, 0x11); // WDA_EXCLUDEFROMCAPTURE
+        var setting = SessionDisplayStatus;
+        notification = Native.RegisterPowerSettingNotification(Handle, ref setting, 0);
+    }
+
+    void Close()
+    {
+        if (notification != IntPtr.Zero) Native.UnregisterPowerSettingNotification(notification);
+        notification = IntPtr.Zero;
+        DestroyHandle();
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        const int WM_ERASEBKGND = 0x14, WM_DISPLAYCHANGE = 0x7e, WM_DWMCOMPOSITIONCHANGED = 0x31e, WM_POWERBROADCAST = 0x218;
+        if (m.Msg == WM_ERASEBKGND) { m.Result = (IntPtr)1; return; } // Only per-pixel alpha supplies the background.
+        bool reset = m.Msg == WM_DISPLAYCHANGE || m.Msg == WM_DWMCOMPOSITIONCHANGED;
+        if (m.Msg == WM_POWERBROADCAST)
+        {
+            int code = (int)m.WParam;
+            if (code == 4) { asleep = true; reset = true; } // PBT_APMSUSPEND
+            if (code == 6 || code == 7 || code == 18) { asleep = false; reset = true; } // resume
+            if (code == 0x8013 && m.LParam != IntPtr.Zero) // PBT_POWERSETTINGCHANGE
+            {
+                var power = Marshal.PtrToStructure<Native.DISPLAYPOWER>(m.LParam);
+                // A new subscription can report the current state immediately.
+                // Rebuild only on a transition. A dimmed screen is still on.
+                if (power.setting == SessionDisplayStatus && power.length == 4 && power.state <= 2)
+                {
+                    bool off = power.state == 0;
+                    reset = off != displayOff;
+                    displayOff = off;
+                }
+            }
+        }
+        if (reset) { Hide(); recreate = true; failedAt = null; }
+        base.WndProc(ref m);
+    }
     public static Size CatSize(double scale) =>
         new Size((int)Math.Ceiling(Rig.CanvasW * scale) + 1, (int)Math.Ceiling(Rig.CanvasH * scale) + 1);
-    public Surface CatCanvas(double scale, double fullScale)
+
+    // The transparent margins of the cat and yarn are never opaque black.
+    // Normal frames exit on the first pixel. Check only the live part of a reused bitmap.
+    internal static unsafe bool SolidBlack(Surface canvas)
     {
-        Surface.Resize(ref s, CatSize(fullScale), CatSize(scale));
-        return s;
+        canvas.CheckAlive();
+        var view = canvas.View;
+        for (int y = 0; y < view.Height; y++)
+        {
+            uint* row = (uint*)canvas.bits + y * canvas.w;
+            for (int x = 0; x < view.Width; x++) if (row[x] != 0xff000000) return false;
+        }
+        return true;
     }
-    public void Present(int x, int y, double alpha)
+
+    public bool Present(Surface s, int x, int y, double alpha)
     {
+        var b = new Native.BLEND { alpha = (byte)Math.Round(255 * Math.Max(0, Math.Min(1, alpha))), format = 1 };
+        if (b.alpha == 0) { Hide(); return !Suspended; }
+        if (Suspended || (failedAt is int last && unchecked((uint)(Environment.TickCount - last)) < 250)) return false;
+        if (s == null || SolidBlack(s)) { Hide(); return false; }
+        if (recreate)
+        {
+            recreate = false;
+            Close();
+            Open();
+        }
         var at = new Native.POINT { x = x, y = y }; var zero = new Native.POINT();
         var size = new Native.SIZE { w = s.View.Width, h = s.View.Height };
-        var b = new Native.BLEND { alpha = (byte)Math.Round(255 * Math.Max(0, Math.Min(1, alpha))), format = 1 };
-        Native.UpdateLayeredWindow(Handle, IntPtr.Zero, ref at, ref size, s.dc, ref zero, 0, ref b, 2);
+        if (!Native.UpdateLayeredWindow(Handle, IntPtr.Zero, ref at, ref size, s.dc, ref zero, 0, ref b, 2))
+        {
+            Hide(); recreate = true; failedAt = Environment.TickCount;
+            return false;
+        }
+        failedAt = null;
+        // Only a successful upload can make the window visible.
+        if (!Visible && !recreate && !Suspended)
+            Visible = Native.SetWindowPos(Handle, (IntPtr)(-1), 0, 0, 0, 0, 0x453); // SWP_SHOWWINDOW | SWP_NOACTIVATE
+        return Visible;
     }
-    public void Show(bool on) => Native.ShowWindow(Handle, on ? 8 : 0);
-    public void Raise() => Native.SetWindowPos(Handle, (IntPtr)(-1), 0, 0, 0, 0, 0x413);        // other always-on-top windows may have covered us
-    public void Dispose() { DestroyHandle(); s?.Dispose(); s = null; }
+    public void Hide() { if (Visible) { Visible = false; Native.ShowWindow(Handle, 0); } }
+    public void Raise() { if (Visible) Native.SetWindowPos(Handle, (IntPtr)(-1), 0, 0, 0, 0, 0x413); }
+    public void Dispose() => Close();
+}
+
+/// Keep both HWNDs responsive even if GPU readback or DwmFlush stops returning.
+/// Only the drawing thread writes the canvas. A synchronous handoff lets the
+/// window thread read it without copying pixels or queueing stale frames.
+sealed class OverlayWindows : IDisposable
+{
+    public struct Frame
+    {
+        public int started, left, top;
+        public double alpha, dt, pointerScale;
+        public bool dot, raise, away, held, toggleYarn;
+        public Native.POINT pointer;
+    }
+
+    readonly Thread owner;
+    readonly AutoResetEvent request = new AutoResetEvent(false);
+    readonly AutoResetEvent complete = new AutoResetEvent(false);
+    readonly Yarn yarn = new Yarn();
+    volatile bool closing;
+    Exception failure;
+    Surface canvas;
+    Layer cat;
+    public bool HasYarn { get; private set; }
+    public bool Moving { get; private set; }
+    public bool Suspended => cat.Suspended;
+    internal bool CatVisible => Native.IsWindowVisible(cat.Handle);
+    Frame frame;
+    int lastFrame, lastPointer;
+    bool stalled, showingDot, toggleYarn;
+    double pointerScale;
+
+    public OverlayWindows()
+    {
+        owner = new Thread(Run) { IsBackground = true, Name = "cat windows" };
+        owner.SetApartmentState(ApartmentState.STA);
+        owner.Start();
+        try { WaitForCompletion(); }
+        catch { Dispose(); throw; }
+    }
+
+    void WaitForCompletion()
+    {
+        complete.WaitOne();
+        if (failure != null) throw new InvalidOperationException("Cat Cursor window failed", failure);
+    }
+
+    // The handle stays open until the owner has exited. Wait for messages
+    // and the single producer together, even when the cat is resting.
+    unsafe void Run()
+    {
+        const uint QS_ALLINPUT = 0x1cff, MWMO_INPUTAVAILABLE = 4;
+        try
+        {
+            cat = new Layer(false);
+            IntPtr signal = request.SafeWaitHandle.DangerousGetHandle();
+            lastFrame = Environment.TickCount;
+            complete.Set();
+            while (!closing)
+            {
+                uint result = Native.MsgWaitForMultipleObjectsEx(1, (IntPtr)(&signal), 200, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                if (result == uint.MaxValue) throw new System.ComponentModel.Win32Exception();
+                if (closing) break;
+                while (Native.PeekMessage(out var msg, IntPtr.Zero, 0, 0, 1))
+                {
+                    Native.TranslateMessage(ref msg);
+                    Native.DispatchMessage(ref msg);
+                }
+                if (result == 0) { Present(); complete.Set(); }
+                else if (Expired(lastFrame, Environment.TickCount)) Suspend();
+            }
+        }
+        catch (Exception e) { failure = e; }
+        finally { complete.Set(); yarn.Remove(); cat?.Dispose(); }
+    }
+
+    internal static bool Expired(int started, int now) => unchecked((uint)(now - started)) >= 1000;
+
+    public Surface CatCanvas(double scale, double fullScale)
+    {
+        Surface.Resize(ref canvas, Layer.CatSize(fullScale), Layer.CatSize(scale));
+        return canvas;
+    }
+
+    public void Show(Frame next)
+    {
+        frame = next;
+        request.Set();
+        WaitForCompletion();
+    }
+
+    void Suspend()
+    {
+        if (stalled) return;
+        stalled = true;
+        cat.Hide();
+        yarn.Hide();
+        UpdatePointer(0, false);
+    }
+
+    void Present()
+    {
+        int now = Environment.TickCount;
+        toggleYarn ^= frame.toggleYarn;
+        if (Expired(frame.started, now)) { Suspend(); return; }
+        lastFrame = now;
+        stalled = false;
+        bool ok = cat.Present(canvas, frame.left, frame.top, frame.alpha);
+        if (frame.raise) cat.Raise();
+        if (toggleYarn) { if (yarn.Present) yarn.Remove(); else yarn.Toss(); toggleYarn = false; }
+        yarn.Step(frame.dt, frame.pointer, frame.held, frame.away);
+        HasYarn = yarn.Present; Moving = yarn.Moving;
+        UpdatePointer(ok ? frame.pointerScale : 0, ok && frame.dot);
+    }
+
+    void UpdatePointer(double scale, bool dot)
+    {
+        // Reapply occasionally after theme changes. Restore the arrow if
+        // presentation failed, even when the drawing thread is still blocked.
+        int now = Environment.TickCount;
+        if (pointerScale == scale && showingDot == dot &&
+            (scale == 0 || unchecked((uint)(now - lastPointer)) < 2000)) return;
+        if (scale == 0) SystemPointer.Restore(); else SystemPointer.Replace(dot, scale);
+        pointerScale = scale; showingDot = dot; lastPointer = now;
+    }
+
+    public void Dispose()
+    {
+        closing = true;
+        request.Set();
+        owner.Join();
+        complete.Dispose(); request.Dispose(); canvas?.Dispose();
+    }
 }
 
 /// Hears clicks and scrolling anywhere on the screen. It never registers for the keyboard.
@@ -79,7 +289,6 @@ sealed class OverlayVisibility
     public bool Typing { get; private set; }
     public double Alpha { get; private set; }
     public bool Enter { get; private set; }
-    public bool Clear { get; private set; }
     public OverlayVisibility(bool visible) { Alpha = visible ? 1 : 0; }
     public void Rescale(double ratio) => typingOrigin *= ratio;
 
@@ -114,11 +323,10 @@ sealed class OverlayVisibility
         if (away && !Away) f.Suspend();
         Away = away;
 
-        Enter = Clear = false;
+        Enter = false;
         if (hidden)
         {
             double next = Alpha * Math.Exp(-10 * dt);
-            Clear = Alpha > 0 && next <= .01;
             Alpha = next <= .01 ? 0 : next;
             return;
         }
@@ -244,8 +452,8 @@ sealed class Overlay
     Thread thread;
     volatile bool stop;
     bool restart;
-    readonly ConcurrentQueue<Action> todo = new ConcurrentQueue<Action>();
-    public Follower follower; public Yarn yarn;
+    int yarnToggles;
+    public Follower follower;
     public volatile bool HasYarn;
     /// Self-test only: replaces the real mouse, and sees every finished frame.
     public Func<double, MouseSample?> script;
@@ -307,7 +515,7 @@ sealed class Overlay
             lock (lifecycle) if (thread == closing) SystemPointer.Restore();
         }
     }
-    public void ToggleYarn() => todo.Enqueue(() => { if (yarn.Present) yarn.Remove(); else yarn.Toss(); });
+    public void ToggleYarn() => Interlocked.Increment(ref yarnToggles);
 
     static bool Down(int key) => (Native.GetAsyncKeyState(key) & 0x8000) != 0;
 
@@ -319,7 +527,7 @@ sealed class Overlay
         {
             volume.Suspend();
             if (timer) Native.timeEndPeriod(1);
-            yarn?.Remove(); HasYarn = false;
+            HasYarn = false;
         }
     }
 
@@ -341,27 +549,26 @@ sealed class Overlay
 
     void RenderLoop()
     {
-        using (var win = new Layer(false)) using (var ears = new Ears())
+        using (var windows = new OverlayWindows()) using (var ears = new Ears())
         {
             float? previousHeading = follower?.facing;
-            yarn = new Yarn(); follower = new Follower();
+            follower = new Follower();
             if (previousHeading.HasValue) follower.anim.heading = previousHeading.Value;
             var visibility = new OverlayVisibility(script != null);
             var monitor = new MonitorArea();
             var previousScriptPoint = default(P2);
-            Native.GetCursorPos(out var at); double S = Native.Scale(at), before = 0, slow = 1, raise = 0, scripted = 0;
-            follower.jump(new P2(at.x / S + 60, -at.y / S + 30)); win.Canvas(8, 8).Clear(); win.Present(at.x, at.y, 0); win.Show(true);
+            Native.GetCursorPos(out var at); double S = Native.Scale(at), before = 0, slow = 1, scripted = 0;
+            follower.jump(new P2(at.x / S + 60, -at.y / S + 30));
             bool menu = false, away = false, swapped = false, deaf = false;
             uint lastInput = 0;
-            double pointerScale = 0; bool showingDot = false;
             string toy = model.set.toy;
             follower.toy = Toys.Read(toy);
             var clock = System.Diagnostics.Stopwatch.StartNew();
             while (!stop)
             {
+                var frame = new OverlayWindows.Frame { started = Environment.TickCount };
                 while (Native.PeekMessage(out var msg, IntPtr.Zero, 0, 0, 1)) { Native.TranslateMessage(ref msg); Native.DispatchMessage(ref msg); }
-                while (todo.TryDequeue(out var job)) job();
-                double now = clock.Elapsed.TotalSeconds, dt = Math.Max(0.001, Math.Min(0.05, now - before)); before = now; slow += dt; raise += dt;
+                double now = clock.Elapsed.TotalSeconds, dt = Math.Max(0.001, Math.Min(0.05, now - before)); before = now; slow += dt;
                 var previousPoint = at;
                 if (Native.GetCursorPos(out var spot)) at = spot;       // refused on the permission screen: stay where we were
 
@@ -386,7 +593,7 @@ sealed class Overlay
                     var hears = hearing?.Invoke() ?? (script == null ? Reach.Now() : Hearing.all);
                     deaf = hears != Hearing.all;
                     away |= hears == Hearing.elsewhere;
-                    if (!away) win.Raise();     // the taskbar comes forward whenever it is used
+                    frame.raise = !away; // The taskbar comes forward whenever it is used.
                 }
                 // Something was typed if Windows saw input and the mouse did nothing. No key is ever read.
                 // Windows hides clicks in administrator programs from us, so there the guess would be wrong.
@@ -419,34 +626,32 @@ sealed class Overlay
                 }
 
                 if (stop) break;
-                // Reapply occasionally after theme changes. Avoid formatting the DPI scale every frame.
-                double scale = script == null && model.set.hidePointer && !away ? S : 0;
-                bool dot = scale > 0 && model.set.showDot && visibility.ShowPointer;
-                if (pointerScale != scale || showingDot != dot || raise > 2)
-                {
-                    if (scale == 0) SystemPointer.Restore(); else SystemPointer.Replace(dot, scale);
-                    pointerScale = scale; showingDot = dot; raise = 0;
-                }
-
-                if (visibility.Alpha > 0)
+                frame.pointerScale = script == null && model.set.hidePointer && !away ? S : 0;
+                frame.dot = frame.pointerScale > 0 && model.set.showDot && visibility.ShowPointer;
+                frame.pointer = at; frame.held = m.left; frame.away = away; frame.dt = dt;
+                Surface canvas = null;
+                if (visibility.Alpha > 0 && !windows.Suspended)
                 {
                     double z = S * k * follower.shrink, x0 = follower.pos.x * S - Rig.OriginX * z, y0 = -follower.pos.y * S + Rig.OriginY * z;
                     int left = (int)Math.Floor(x0), bottom = (int)Math.Ceiling(y0);
-                    var c = win.CatCanvas(z, S * k);
-                    Still.Live(c, follower.anim, model.Current, (float)z, (float)((left - x0) / z), (float)((y0 - bottom) / z));
-                    win.Present(left, bottom - c.View.Height, visibility.Alpha * model.set.opacity);
-                    watch?.Invoke(scripted, c, follower);
+                    canvas = windows.CatCanvas(z, S * k);
+                    Still.Live(canvas, follower.anim, model.Current, (float)z, (float)((left - x0) / z), (float)((y0 - bottom) / z));
+                    frame.left = left; frame.top = bottom - canvas.View.Height;
+                    frame.alpha = visibility.Alpha * model.set.opacity;
                 }
-                else if (visibility.Clear) win.Present(at.x, at.y, 0);
-                yarn.Step(dt, at, m.left, away); HasYarn = yarn.Present;
+                if (stop) break;
+                frame.toggleYarn = (Interlocked.Exchange(ref yarnToggles, 0) & 1) != 0;
+                windows.Show(frame);
+                HasYarn = windows.HasYarn;
+                if (canvas != null) watch?.Invoke(scripted, canvas, follower);
 
                 // The page moves even when the pointer is stationary, so
                 // keep paw strokes on the active display refresh schedule.
                 var action = follower.anim.act;
                 bool resting = action == Act.idle || action == Act.sit || action == Act.sleep;
-                bool quiet = resting && follower.anim.t > .4f && follower.idle > 1.5 && M.hypot(follower.pos.x - was.x, follower.pos.y - was.y) < 0.05 && !yarn.Moving;
+                bool quiet = resting && follower.anim.t > .4f && follower.idle > 1.5 && M.hypot(follower.pos.x - was.x, follower.pos.y - was.y) < 0.05 && !windows.Moving;
                 if (script != null) Thread.Sleep(8);
-                else if (away && visibility.Alpha == 0) Thread.Sleep(50); // batch raw mouse events during games
+                else if (windows.Suspended || (away && visibility.Alpha == 0)) Thread.Sleep(50); // batch input while hidden
                 else if (visibility.Alpha == 0 || (quiet && action == Act.sleep && follower.idle > 45)) WaitForMouse(55);
                 else if (quiet) WaitForMouse(26);
                 else if (Native.DwmFlush() != 0) Thread.Sleep(15);
@@ -463,7 +668,7 @@ sealed class Yarn
         public Action grab, away; public Ball() : base(true) { }
         protected override void WndProc(ref Message m) { if (m.Msg == 0x201) grab(); else if (m.Msg == 0x204) { away(); return; } base.WndProc(ref m); }
     }
-    Ball win; double x, y, vx, vy, spin, lx, ly, S = 1; bool grabbed, gone, red, paused;
+    Ball win; Surface canvas; double x, y, vx, vy, spin, lx, ly, S = 1; bool grabbed, gone, red, paused;
     const double R = 17;
     public bool Present => win != null;
     public bool Moving => win != null && (grabbed || M.hypot(vx, vy) > 3);
@@ -473,16 +678,17 @@ sealed class Yarn
         Native.GetCursorPos(out var p); S = Native.Scale(p); gone = false;
         if (win == null) win = new Ball { grab = () => { grabbed = true; vx = vy = 0; }, away = () => gone = true };
         x = lx = p.x; y = ly = p.y; vx = M.random(380, 620) * (M.random(0, 1) < 0.5 ? 1 : -1) * S; vy = M.random(-300, 300) * S;
-        Paint(); if (!paused) { win.Show(true); win.Raise(); }
+        if (!paused) { Paint(); win.Raise(); }
     }
-    public void Remove() { win?.Dispose(); win = null; grabbed = false; }
+    public void Hide() { grabbed = false; win?.Hide(); }
+    public void Remove() { win?.Dispose(); win = null; canvas?.Dispose(); canvas = null; grabbed = false; }
 
     public void Step(double dt, Native.POINT p, bool held, bool away)
     {
         if (paused != away)
         {
             paused = away; grabbed = false; lx = p.x; ly = p.y;
-            win?.Show(!paused);
+            if (paused) Hide();
         }
         if (paused) return;
         if (win == null) return;
@@ -503,11 +709,11 @@ sealed class Yarn
             if (x < b.l + r) { x = b.l + r; vx = Math.Abs(vx) * 0.7; } if (x > b.r - r) { x = b.r - r; vx = -Math.Abs(vx) * 0.7; }
             if (y < b.t + r) { y = b.t + r; vy = Math.Abs(vy) * 0.7; } if (y > b.b - r) { y = b.b - r; vy = -Math.Abs(vy) * 0.7; }
         }
-        if (Moving || was || red != Model.Red) Paint();
+        if (!win.Visible || Moving || was || red != Model.Red) Paint();
     }
     void Paint()
     {
-        red = Model.Red; int n = (int)(64 * S); var c = win.Canvas(n, n); c.Clear();
+        red = Model.Red; int n = (int)(64 * S); Surface.Resize(ref canvas, n, n); var c = canvas; c.Clear();
         using (var g = Graphics.FromImage(c.bmp)) using (var gold = new SolidBrush(Style.Rgb(red ? "C23A54" : "E5B437"))) using (var ground = new SolidBrush(Color.FromArgb(36, 0, 0, 0)))
         using (var white = new Pen(Color.White, 4.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) using (var thread = new Pen(gold, 2) { StartCap = LineCap.Round, EndCap = LineCap.Round }) using (var dark = new Pen(Style.Rgb(red ? "8E2239" : "B98A1E"), 1.1f)) using (var clip = new GraphicsPath())
         {
@@ -523,6 +729,6 @@ sealed class Yarn
                 g.Restore(st);
             }
         }
-        win.Present((int)(x - n / 2.0), (int)(y - n / 2.0), 1);
+        win.Present(c, (int)(x - n / 2.0), (int)(y - n / 2.0), 1);
     }
 }
