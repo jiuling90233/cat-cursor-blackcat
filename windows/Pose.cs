@@ -85,6 +85,7 @@ sealed class Animator
     public bool tapping => act == Act.leftPaw || act == Act.rightPaw || act == Act.bothPaws;
     public bool held;               // button still down: keep the paw on the ground
     public V2? pawContact;          // canvas point under the pointer during the contact frames
+    public float reachBlend, reachHeight; // constrained reach weight and height in rig units
     public bool carryGrip { get; private set; }
     public float rollAngle, rollSpeed = 5, loudness = 0.7f;
     float blinkAt = 2, twitchAt = 3, twitchSide = 1;
@@ -378,6 +379,15 @@ sealed class Animator
         break; default: break;
         }
 
+        if (reachHeight > 23 && (tapping || act == Act.drag))
+        {
+            // Make room for an overhead reach. Let the pose spring carry
+            // the lean through a release or a change of grip.
+            float lift = smooth((reachHeight - 23) / 20);
+            float side = act == Act.leftPaw ? -1 : act == Act.rightPaw ? 1 : 0;
+            p.head += new V3(-9, 9 * side, -10) * lift;
+            p.headRoll -= .16f * side * lift;
+        }
         if (act == Act.sit || act == Act.loading || act == Act.sleep) {
             // Leave the tail on the same side as the stroke, with the
             // head still looking into the screen as the right paw settles.

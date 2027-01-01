@@ -127,6 +127,9 @@ sealed class Follower
 {
     public readonly Animator anim = new Animator();
     public P2 pos = new P2(400, 400);
+    public ScreenArea screen;
+    P2? stance, dragGoal;   // relaxed offset in rig units, last drag target in desktop units
+    float stanceHeading;
     public double size = 1;             // points per rig unit
     public bool allowSleep = true;
     public Plaything toy = Plaything.none;      // what it plays with when nothing happens
@@ -347,7 +350,8 @@ sealed class Follower
             (precise || hypot(m.p.x - pos.x, m.p.y - pos.y) < TapRange * k);
         if (landing)
         {
-            if (!anim.atPage || path.headContact) anim.heading = anim.bodyHeading;
+            if (anim.atPage && !path.headContact) AimPagePress(m.p, k);
+            else anim.heading = anim.bodyHeading;
             wanted = anim.heading;
             alignUntil = clock + .18;
         }
@@ -370,18 +374,35 @@ sealed class Follower
 
         var focus = restingAtPage ? wheelOrigin : watchFrom ?? m.p;
         var goal = StandAt(focus, anim.heading, k);
+        if (stance.HasValue && (abs(wrapAngle(anim.heading - stanceHeading)) > .01f ||
+            (displaced && !m.button && !watchFrom.HasValue && !nearPage && !anim.tapping)))
+            stance = null;
+        if (stance is P2 offset)
+        {
+            goal.x += offset.x * k;
+            goal.y += offset.y * k;
+        }
         // A vertical turn can point sideways for a few frames. Keep the
         // chase on the pointer's line instead of orbiting it through 52 units.
         if (verticalAimX is float lateral) goal.x = focus.x - lateral * Reach * k;
+        var inside = screen.Fit(goal, k);
+        bool reaching = button.HasValue || (anim.tapping && anim.t < .30f);
+        // Fade between the normal planted paw and a lifted reach during
+        // a slow drag across the inset. Never switch depth in one frame.
+        float reach = !reaching ? 0 : stance.HasValue ? 1 :
+            smooth((float)(hypot(inside.x - goal.x, inside.y - goal.y) / (6 * k)));
+        goal = reach > 0 ? PawPlacement.WithinReach(inside, focus, anim.heading, k, reach) : inside;
         // Once a slow drag has engaged, move with the hand. Damp only
         // the remaining error. Fast sweeps keep their normal pursuit lag.
         var before = pos;
-        if (buttons.KeepSide && button == Act.drag && act == Act.drag)
+        bool planted = act == Act.drag || (anim.tapping && anim.held && anim.t >= .14f);
+        if (buttons.KeepSide && planted && dragGoal is P2 previous)
         {
             double slip = 1 - smooth((float)((moved - Math.Max(1, 220 * dt)) / Math.Max(1, 160 * dt)));
-            pos.x += dx * slip;
-            pos.y += (m.p.y - from.y) * slip;
+            pos.x += (goal.x - previous.x) * slip;
+            pos.y += (goal.y - previous.y) * slip;
         }
+        dragGoal = m.left && buttons.KeepSide ? goal : (P2?)null;
         double ex = goal.x - pos.x, ey = goal.y - pos.y, err = hypot(ex, ey);
         // Busy spinning or purring: stay put, but glide along if the pointer leaves.
         double pullIn = locked ? Math.Max(0, 1 - 90 / Math.Max(err, 1)) : 1;
@@ -401,6 +422,8 @@ sealed class Follower
 
         bool moving = unit > 26 || err > 9 * k;
         ChooseAction(m, button, shake, moving, sleepy, unit, nearPage);
+        anim.reachBlend = reach;
+        anim.reachHeight = reach > 0 ? (float)((m.p.y - goal.y) / k) : 0;
         UpdatePose(m, dt, k, unit, goal);
     }
 
@@ -590,6 +613,36 @@ sealed class Follower
         }
     }
 
+    // The seated body can face almost opposite the old pursuit heading.
+    // Pick a stance once during the lift. A bounded turn and a short step
+    // share the correction, keeping the normal projected paw target.
+    void AimPagePress(P2 pointer, double k)
+    {
+        const float limit = .40f * PI;
+        float facing = anim.bodyHeading;
+        if (abs(wrapAngle(anim.heading - facing)) <= limit) return;
+        float best = facing;
+        double cost = double.MaxValue;
+        for (int i = -8; i <= 8; i++)
+        {
+            float turn = limit * i / 8;
+            float angle = wrapAngle(facing + turn);
+            var foot = screen.Fit(StandAt(pointer, angle, k), k);
+            double dx = (foot.x - pos.x) / k, dy = (foot.y - pos.y) / k;
+            double score = dx * dx + dy * dy + 100 * turn * turn;
+            if (score < cost) { best = angle; cost = score; }
+        }
+        anim.heading = stanceHeading = best;
+        // Allow a bent foreleg to take part of the reach. Keep the new
+        // foothold after release until the next deliberate departure.
+        var natural = StandAt(pointer, best, k);
+        double x = (pos.x - natural.x) / k, y = (pos.y - natural.y) / k;
+        double keep = Math.Min(1, 20 / Math.Max(.001, hypot(x, y)));
+        var near = new P2(natural.x + x * k * keep, natural.y + y * k * keep);
+        var placed = PawPlacement.WithinReach(near, pointer, best, k);
+        stance = new P2((placed.x - natural.x) / k, (placed.y - natural.y) / k);
+    }
+
     // pos is a ground point, not the tip of the pointer. Entry and
     // pursuit use the same anchor so the cat never slides after landing.
     static P2 StandAt(P2 pointer, float heading, double k)
@@ -618,7 +671,7 @@ sealed class Follower
     P2 Landing(P2 pointer)
     {
         double k = size * shrink;
-        return new P2(pointer.x + returnOffset.x * k, pointer.y + returnOffset.y * k);
+        return screen.Fit(new P2(pointer.x + returnOffset.x * k, pointer.y + returnOffset.y * k), k);
     }
 
     // Both kinds of return start with the same resting anchor. Hidden
@@ -684,7 +737,7 @@ sealed class Follower
     public void Rescale(double ratio)
     {
         pos *= ratio; last *= ratio; trail *= ratio; travel *= ratio; watchFrom *= ratio;
-        wheelOrigin *= ratio; petCenter *= ratio;
+        wheelOrigin *= ratio; petCenter *= ratio; dragGoal *= ratio;
         if (Entering) { entryHome *= ratio; takeoffOffset *= ratio; }
         buttons.Rescale(ratio);
         reversals.Clear(); runX = 0;
@@ -696,6 +749,7 @@ sealed class Follower
         if (anim.atPage) anim.ResetToIdle();
         pos = p; last = p; trail = watchFrom = null; travel = default; velocity = 0;
         watchedHead = null; watchPeak = 0; verticalAimX = null;
+        stance = dragGoal = null; anim.reachBlend = anim.reachHeight = 0;
         anim.glance = default; anim.lookDown = anim.brake = anim.drowsy = 0;
         resumeWheelAt = alignUntil = 0;
         buttons.Reset(); wheel.Reset(); reversals.Clear(); runX = 0;

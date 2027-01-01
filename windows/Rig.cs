@@ -161,7 +161,35 @@ struct Rig
         }
     }
 
-    V3 PawTip => V3.Mix(pose.fl, pose.fr, pawBlend) + new V3(5, 0, -4);
+    static readonly V3 toe = new V3(5, 0, -4);
+    V3 PawTip => V3.Mix(pose.fl, pose.fr, pawBlend) + toe;
+
+    // Screen X/Y determine two of the three wrist coordinates. Resolve the
+    // remaining depth along the camera ray, keeping the wrist inside a
+    // sphere around the shoulder. This permits a high tap at the top edge
+    // without dividing the full vertical displacement by the ground slope.
+    V3 ReachInView(V2 target)
+    {
+        V3 wrist = V3.Mix(pose.fl, pose.fr, pawBlend);
+        V3 shoulder = pose.chest + new V3(0, 6 - 12 * pawBlend, -3);
+        V2 centre = Flat(shoulder + toe);
+        float x = target.x - centre.x, y = target.y - centre.y;
+        const float radius = 40, norm = camS * camS + camC * camC;
+        float length = hypot(x, y);
+        if (length > radius) { x *= radius / length; y *= radius / length; }
+        float depthLimit = (float)Math.Sqrt(max(0, (radius * radius - x * x) * norm - y * y));
+        V3 arm = World(wrist) - World(shoulder);
+        float depth = arm.z * camS - arm.y * camC;
+        // A raised paw passes in front of the chin on the way up.
+        depth += (depthLimit - depth) * smooth((y - 2) / 20);
+        float height = 1 + pose.squash, width = 1 - pose.squash * .5f;
+        float floor = ((5 - shoulder.z) * height * norm - y * camC) / camS;
+        depth = clamp(max(depth, floor), -depthLimit, depthLimit);
+        float forward = (y * camS - depth * camC) / norm;
+        float up = (y * camC + depth * camS) / norm;
+        return shoulder + new V3((x * ch + forward * sh) / width,
+            (forward * ch - x * sh) / width, up / height);
+    }
 
     void AlignPaw(V2 target, Animator a)
     {
@@ -172,6 +200,15 @@ struct Rig
         float contact = dragging ? (a.carryGrip ? 1 : smooth((t - .06f) / .08f)) :
             smooth((t - .085f) / .065f) * (1 - smooth((t - .25f) / .05f));
         if (contact <= 0 || rolling) return;
+        if (a.reachBlend > 0)
+        {
+            var wrist = ReachInView(target);
+            var apart = new V3(0, 10, 0);
+            float w = contact * a.reachBlend;
+            if (pawBlend < 1) pose.fl = V3.Mix(pose.fl, wrist + apart * pawBlend, w);
+            if (pawBlend > 0) pose.fr = V3.Mix(pose.fr, wrist - apart * (1 - pawBlend), w);
+            if (a.reachBlend == 1) return;
+        }
         V2 tip = Flat(PawTip);
         float scale = 1 - pose.squash * .5f;
         float wx = (target.x - tip.x) / scale, wy = (target.y - tip.y) / (camS * scale);

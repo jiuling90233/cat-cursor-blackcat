@@ -149,6 +149,51 @@ sealed class OverlayVisibility
     }
 }
 
+// Only exposed monitor edges constrain the cat. Check the adjacent pixel
+// at the pointer's height/width, so partially overlapping displays work.
+sealed class MonitorArea
+{
+    Native.RECT bounds;
+    bool valid, multiple;
+
+    public bool Contains(Native.POINT p) => valid &&
+        p.x >= bounds.l && p.x < bounds.r && p.y >= bounds.t && p.y < bounds.b;
+
+    public double Refresh(Native.POINT p)
+    {
+        var monitor = Native.MonitorFromPoint(p, 2);
+        var info = new Native.MONITORINFO { size = 40 };
+        valid = monitor != IntPtr.Zero && Native.GetMonitorInfo(monitor, ref info);
+        bounds = info.all;
+        multiple = Native.GetSystemMetrics(80) > 1;  // SM_CMONITORS
+        return Native.Scale(p);
+    }
+
+    static bool Adjacent(int x, int y) =>
+        Native.MonitorFromPoint(new Native.POINT { x = x, y = y }, 0) != IntPtr.Zero;
+
+    public ScreenArea Limits(Native.POINT p, double dpi, double size) =>
+        valid ? Limits(bounds, p, dpi, size, multiple ? Adjacent : null) : default;
+
+    // The Win32 rectangle has an exclusive right and bottom. Convert to
+    // the same signed logical coordinates used by the mouse samples.
+    internal static ScreenArea Limits(Native.RECT bounds, Native.POINT p,
+        double dpi, double size, Func<int, int, bool> adjacent)
+    {
+        double l = bounds.l / dpi, r = (bounds.r - 1) / dpi;
+        double t = -bounds.t / dpi, b = (1 - bounds.b) / dpi;
+        if (adjacent != null)
+        {
+            double margin = 150 * size * dpi;
+            if (p.x - bounds.l < margin && adjacent(bounds.l - 1, p.y)) l = double.NegativeInfinity;
+            if (bounds.r - p.x < margin && adjacent(bounds.r, p.y)) r = double.PositiveInfinity;
+            if (p.y - bounds.t < margin && adjacent(p.x, bounds.t - 1)) t = double.PositiveInfinity;
+            if (bounds.b - p.y < margin && adjacent(p.x, bounds.b)) b = double.NegativeInfinity;
+        }
+        return new ScreenArea(l, b, r, t);
+    }
+}
+
 /// The render loop owns all state. A slow audio driver can delay its
 /// next sample but cannot block drawing or accumulate a queue of work.
 sealed class VolumeWatch
@@ -302,6 +347,7 @@ sealed class Overlay
             yarn = new Yarn(); follower = new Follower();
             if (previousHeading.HasValue) follower.anim.heading = previousHeading.Value;
             var visibility = new OverlayVisibility(script != null);
+            var monitor = new MonitorArea();
             var previousScriptPoint = default(P2);
             Native.GetCursorPos(out var at); double S = Native.Scale(at), before = 0, slow = 1, raise = 0, scripted = 0;
             follower.jump(new P2(at.x / S + 60, -at.y / S + 30)); win.Canvas(8, 8).Clear(); win.Present(at.x, at.y, 0); win.Show(true);
@@ -320,16 +366,20 @@ sealed class Overlay
                 if (Native.GetCursorPos(out var spot)) at = spot;       // refused on the permission screen: stay where we were
 
                 bool poll = slow > .2;
-                if (poll)     // things that only need checking a few times a second
+                bool changedScreen = script == null && !monitor.Contains(at);
+                if (poll || changedScreen)
                 {
-                    slow = 0; swapped = Native.GetSystemMetrics(23) != 0;
-                    double s2 = Native.Scale(at);
+                    double s2 = monitor.Refresh(at);
                     if (s2 != S)
                     {
                         follower.Rescale(S / s2);
                         visibility.Rescale(S / s2);
                         S = s2;
                     }
+                }
+                if (poll)     // things that only need checking a few times a second
+                {
+                    slow = 0; swapped = Native.GetSystemMetrics(23) != 0;
                     var ci = new Native.CURSORINFO { size = System.Runtime.InteropServices.Marshal.SizeOf(typeof(Native.CURSORINFO)) };
                     busy = Native.GetCursorInfo(ref ci) && (ci.cursor == SystemPointer.Starting || ci.cursor == SystemPointer.Wait);
                     var gt = new Native.GUITHREAD { size = System.Runtime.InteropServices.Marshal.SizeOf(typeof(Native.GUITHREAD)) };
@@ -355,7 +405,10 @@ sealed class Overlay
                 bool rawInput = script == null && ears.events > 0;
                 ears.left = ears.right = ears.other = ears.events = 0; ears.scroll = 0; ears.scrollMixed = false;
 
-                double k = model.set.size / 100; follower.size = k; follower.allowSleep = model.set.naps;
+                double k = model.set.size / 100;
+                if (script == null && (poll || moved || changedScreen || k != follower.size))
+                    follower.screen = monitor.Limits(at, S, k);
+                follower.size = k; follower.allowSleep = model.set.naps;
                 if (toy != model.set.toy) { toy = model.set.toy; follower.toy = Toys.Read(toy); }
                 visibility.DiscardPendingInput(ref m);
                 visibility.Step(dt, follower, m, away, !deaf && model.set.hideTyping, rawInput, moved);

@@ -121,8 +121,10 @@ static class SelfTest
         CheckQuietMotion();
         CheckRelaxedContact();
         CheckHeadPass();
+        CheckPagePress();
+        CheckMonitorEdges();
         CheckFrameReuse();
-        if (render) CheckMenuRendering();
+        if (render) { CheckMenuRendering(); CheckEdgeRendering(); }
         CheckPetting();
         Check("volume talks", Does(0.1, Act.meow, (i, b) => b.m.volume = i == 1 ? 0.5f : (float?)null)); Check("busy waits", Does(0.2, Act.loading, (i, b) => b.m.busy = true));
         f = Fresh(); var s = Go(1.6, f, (t, i) => At(500 + 35 * Math.Sin(t * 2 * Math.PI * 3), 500)); Check("gentle shake purrs", s.Contains(Act.purr) && !s.Contains(Act.fall));
@@ -909,6 +911,125 @@ static class SelfTest
                 Math.Abs(M.wrapAngle(drag.anim.bodyHeading - M.PI)) < .02 && drag.pos.x < -300 &&
                 drag.anim.dragStride > .9f);
         }
+    }
+
+    static void CheckPagePress()
+    {
+        var frame = new RigFrame();
+        foreach (int hz in new[] { 60, 144 })
+        {
+            double turn = 0, step = 0, error = 0;
+            bool landed = true;
+            for (int dir = 0; dir < 8; dir++)
+            foreach (var key in new[] { Act.leftPaw, Act.rightPaw, Act.bothPaws })
+            {
+                var f = SettledCat(hz, true, dir);
+                var home = f.pos;
+                float heading = f.anim.bodyHeading;
+                var m = At(500, 500);
+                m.left = key == Act.leftPaw; m.right = key == Act.rightPaw; m.other = key == Act.bothPaws;
+                for (int i = 0; i < hz; i++)
+                {
+                    if (i == hz / 3) m = At(500, 500);
+                    f.step(1d / hz, m);
+                    turn = Math.Max(turn, Math.Abs(M.wrapAngle(f.anim.bodyHeading - heading)));
+                    step = Math.Max(step, M.hypot(f.pos.x - home.x, f.pos.y - home.y) / f.size);
+                    Rig.BuildInto(frame, f.anim, Style.Builtins[0]);
+                    landed &= FrontSpan(frame) < 47;
+                    if (i >= .16 * hz && i < hz / 3)
+                    {
+                        landed &= f.anim.act == key;
+                        error = Math.Max(error, TipDistance(f, frame, m.p));
+                    }
+                }
+            }
+            Check($"a page press avoids a half turn at {hz} Hz", turn <= .401 * Math.PI, turn);
+            Check($"a page press takes only a short step at {hz} Hz", step < 27, step);
+            Check($"all three page presses reach the dot at {hz} Hz", landed && error < .01, error);
+        }
+    }
+
+    static Follower AtCorner(int hx, int hy, int dir, bool page, int hz = 120)
+    {
+        var f = SettledCat(hz, page, dir);
+        f.screen = new ScreenArea(hx < 0 ? 500 : -500, hy < 0 ? 500 : -500,
+                                  hx > 0 ? 500 : 1500, hy > 0 ? 500 : 1500);
+        for (int i = 0; i < hz; i++) f.step(1d / hz, At(500, 500));
+        return f;
+    }
+
+    static void CheckMonitorEdges()
+    {
+        // A monitor to the left, 300 physical pixels higher than its neighbour.
+        var bounds = new Native.RECT { l = -1920, t = -300, r = 0, b = 780 };
+        ScreenArea Area(int y) => MonitorArea.Limits(bounds, new Native.POINT { x = -1, y = y },
+            1.5, 1, (px, py) => px == 0 && py >= 0);
+        var corner = Area(-300).Fit(new P2(50, 200), 1);
+        Check("negative monitor origin and scaled top/right inset",
+            Math.Abs(corner.x + 22 + 1d / 1.5) < .001 && Math.Abs(corner.y - 122) < .001);
+        Check("an adjoining display leaves the seam open", Area(100).Fit(new P2(50, 0), 1).x == 50);
+
+        var frame = new RigFrame();
+        foreach (int hz in new[] { 60, 240 })
+        {
+            double worst = 0, span = 0, stride = 0;
+            bool held = true;
+            foreach (int hx in new[] { -1, 1 })
+            foreach (int hy in new[] { -1, 1 })
+            foreach (bool page in new[] { false, true })
+            {
+                var f = AtCorner(hx, hy, hx < 0 ? 7 : 5, page, hz);
+                for (int i = 0; i < 2 * hz; i++)
+                {
+                    double travel = 100 * Math.Max(0, .8 - Math.Abs(1d - (double)i / hz));
+                    var m = At(500 - hx * travel, 500 - hy * travel);
+                    m.left = true; m.leftClicks = i == 0 ? 1 : 0;
+                    var from = f.pos;
+                    f.step(1d / hz, m);
+                    Rig.BuildInto(frame, f.anim, Style.Builtins[0]);
+                    span = Math.Max(span, FrontSpan(frame));
+                    if (i >= .16 * hz)
+                    {
+                        held &= f.anim.tapping || f.anim.act == Act.drag;
+                        worst = Math.Max(worst, TipDistance(f, frame, m.p));
+                        stride = Math.Max(stride, hz * M.hypot(f.pos.x - from.x, f.pos.y - from.y));
+                    }
+                }
+                held &= f.anim.act == Act.drag;
+            }
+            Check($"corner drags stay planted at {hz} Hz", held && worst < .01, worst);
+            Check($"corner presses keep natural arm lengths at {hz} Hz", span < 47, span);
+            Check($"slow drags cross the inset smoothly at {hz} Hz", stride < 170, stride);
+        }
+    }
+
+    // Count body pixels after clipping against the two physical edges.
+    // Transparent padding and the soft shadow do not count toward coverage.
+    static unsafe void CheckEdgeRendering()
+    {
+        double least = 1;
+        using (var s = new Surface((int)Rig.CanvasW, (int)Rig.CanvasH))
+        foreach (int hx in new[] { -1, 1 })
+        foreach (int hy in new[] { -1, 1 })
+        for (int dir = 0; dir < 8; dir++)
+        {
+            var f = AtCorner(hx, hy, dir, false);
+            Still.Live(s, f.anim, Style.Builtins[0], 1);
+            Native.GdiFlush();
+            int visible = 0, total = 0;
+            var pixels = (byte*)s.bits;
+            double ox = (f.pos.x - 500) / f.size - Rig.OriginX;
+            double oy = (f.pos.y - 500) / f.size - Rig.OriginY;
+            for (int y = 0; y < s.h; y++)
+            for (int x = 0; x < s.w; x++)
+            {
+                if (pixels[4 * (y * s.w + x) + 3] < 128) continue;
+                total++;
+                if ((ox + x) * hx <= 0 && (oy + s.h - y) * hy <= 0) visible++;
+            }
+            least = Math.Min(least, (double)visible / Math.Max(1, total));
+        }
+        Check("most of the resting cat remains visible in all four corners", least > .64, least);
     }
 
     static void CheckHeadPass()
